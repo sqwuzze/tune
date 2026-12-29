@@ -1,0 +1,1185 @@
+#!/usr/bin/env python3
+"""tune — лёгкий локальный плеер.
+
+Источники: YouTube Music и SoundCloud (через yt-dlp), локальные файлы.
+«Моя волна» — радио, накрученное из лайкнутых треков (RD-плейлисты).
+Бэкенд: только стандартная библиотека.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import unicodedata
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HOST = "127.0.0.1"
+PORT = int(os.getenv("TUNE_PORT", "8787"))
+CONFIG_DIR = Path(os.getenv("TUNE_CONFIG", Path.home() / ".config" / "tune"))
+PLAYLISTS_FILE = CONFIG_DIR / "playlists.json"
+LIKES_FILE = CONFIG_DIR / "likes.json"
+SETTINGS_FILE = CONFIG_DIR / "settings.json"
+DEFAULT_SETTINGS = {
+    "wave_platforms": {"yt": True, "sc": True, "ym": True},
+    "versions": "all",          # all | no_mods | only_mods
+    "volume": 0.8,              # громкость запоминается между сессиями
+    "pitch": False,             # True = сохранять высоту голоса (без slowed-эффекта)
+}
+MUSIC_DIR = Path(os.getenv("TUNE_MUSIC", Path.home() / "Music")).expanduser()
+AUDIO_EXTS = {".mp3", ".flac", ".ogg", ".opus", ".m4a", ".wav", ".aac", ".webm", ".mp4"}
+CACHE_TTL = 1800
+
+SEARCH_CACHE: dict = {}
+URL_CACHE: dict = {}            # video_url -> [ts, stream_url], переживает рестарты
+URL_CACHE_FILE = CONFIG_DIR / "url_cache.json"
+URL_CACHE_TTL = 3 * 3600        # ссылки googlevideo живут ~6ч; 3ч — безопасно
+_cache_lock = threading.Lock()
+
+
+def _load_url_cache():
+    global URL_CACHE
+    try:
+        data = json.loads(URL_CACHE_FILE.read_text(encoding="utf-8"))
+        now = time.time()
+        URL_CACHE = {k: v for k, v in data.items() if isinstance(v, list) and now - v[0] < URL_CACHE_TTL}
+    except Exception:
+        URL_CACHE = {}
+
+
+def _save_url_cache():
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = URL_CACHE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(URL_CACHE, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(URL_CACHE_FILE)
+    except Exception:
+        pass
+
+YTDLP = shutil.which("yt-dlp") or str(Path.home() / ".local/bin/yt-dlp")
+INDEX_HTML = Path(__file__).parent / "index.html"
+SC_CACHE_DIR = CONFIG_DIR / "cache"
+_YT_SEM = threading.Semaphore(4)          # не даём yt-dlp-процессам душить сеть/cpu
+
+
+def ytdlp(args, timeout=90):
+    with _YT_SEM:
+        return subprocess.run([YTDLP, *args], capture_output=True, text=True, timeout=timeout)
+
+
+def _load(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+
+def _save(path, data):
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(path)
+
+
+def load_settings():
+    st = dict(DEFAULT_SETTINGS)
+    try:
+        user = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        if isinstance(user, dict):
+            for k, v in user.items():
+                if k == "wave_platforms" and isinstance(v, dict):
+                    st["wave_platforms"] = {**st["wave_platforms"], **v}
+                else:
+                    st[k] = v
+    except Exception:
+        pass
+    return st
+
+
+def save_settings(st):
+    _save(SETTINGS_FILE, st)
+
+
+# ---------- фильтр версий: slowed / sped up / nightcore и т.п. ----------
+VERSION_MODS_RE = re.compile(
+    r"slowed|slow\s?\+|sped[\s\-]?up|speed[\s\-]?up|nightcore|accelerated|"
+    r"ultra[\s\-]?slow|bass[\s\-]?boost|looped|pitched|\b8d\b|8[\s\-]?audio|"
+    r"reverb|tiktok|mashup|bootleg|screwed", re.I)
+
+
+def _norm_title(title):
+    # 𝙎𝙡𝙤𝙬𝙚𝙙 (unicode-жирные буквы) → NFKC → Slowed
+    return unicodedata.normalize("NFKC", title or "")
+
+
+def is_mod_version(title):
+    return bool(VERSION_MODS_RE.search(_norm_title(title)))
+
+
+def filter_versions(tracks):
+    mode = load_settings().get("versions", "all")
+    if mode == "all":
+        return tracks
+    want = mode == "only_mods"
+    return [t for t in tracks if is_mod_version(t.get("title")) == want]
+
+
+def load_playlists():
+    return _load(PLAYLISTS_FILE)
+
+
+def save_playlists(data):
+    _save(PLAYLISTS_FILE, data)
+
+
+def load_likes():
+    return _load(LIKES_FILE)
+
+
+def save_likes(data):
+    _save(LIKES_FILE, data)
+
+
+HISTORY_FILE = CONFIG_DIR / "history.json"
+HISTORY_MAX = 50
+
+
+def load_history():
+    h = _load(HISTORY_FILE)
+    return h if isinstance(h, list) else []
+
+
+def add_history(tracks):
+    """Роллинг-история: новые поверх, дубли поднимаются наверх, старые (>50) удаляются."""
+    if isinstance(tracks, dict):
+        tracks = [tracks]
+    tracks = [t for t in tracks if isinstance(t, dict)]
+    if not tracks:
+        return load_history()
+    def key(t):
+        return t.get("id") or t.get("path") or t.get("title")
+    fresh = {key(t) for t in tracks}
+    hist = [t for t in load_history() if key(t) not in fresh]
+    now = time.time()
+    front = []
+    for t in tracks:
+        t2 = dict(t)
+        t2["playedAt"] = now
+        front.append(t2)
+    hist = (front + hist)[:HISTORY_MAX]
+    _save(HISTORY_FILE, hist)
+    return hist
+
+
+def fmt_dur(sec):
+    try:
+        sec = int(sec)
+    except (TypeError, ValueError):
+        return None
+    return f"{sec // 60}:{sec % 60:02d}"
+
+
+def _entry(e, type_=None):
+    thumbs = e.get("thumbnails") or []
+    if type_ is None:
+        u = e.get("url") or e.get("webpage_url") or ""
+        type_ = "sc" if "soundcloud.com" in u else "yt"
+    return {
+        "id": e.get("id"),
+        "title": e.get("title"),
+        "artist": e.get("channel") or e.get("uploader") or "",
+        "duration": e.get("duration"),
+        "durText": fmt_dur(e.get("duration")),
+        "url": e.get("url"),
+        "thumb": (thumbs[-1].get("url") if thumbs else None),
+        "type": type_,
+    }
+
+
+def search_music(query, limit=15, src="yt"):
+    now = time.time()
+    key = (src, query)
+    hit = SEARCH_CACHE.get(key)
+    if hit and now - hit[0] < CACHE_TTL:
+        return hit[1]
+    prefix = "scsearch" if src == "sc" else "ytsearch"
+    res = ytdlp(["--flat-playlist", "-J", f"{prefix}{limit}:{query}"])
+    if res.returncode != 0:
+        return []
+    out = [_entry(e) for e in json.loads(res.stdout).get("entries", [])]
+    SEARCH_CACHE[key] = (now, out)
+    return filter_versions(out)
+
+
+def radio_from_seeds(ids, per_seed=12, cap=60):
+    """«Моя волна»: радио от каждого лайкнутого трека (RD-плейлист)."""
+    def fetch(vid):
+        try:
+            res = ytdlp(["--flat-playlist", "-J", "--playlist-items", f"1-{per_seed}",
+                         f"https://music.youtube.com/watch?v={vid}&list=RD{vid}"], timeout=60)
+            if res.returncode != 0:
+                return []
+            entries = json.loads(res.stdout).get("entries", [])
+            return [e for e in entries if e.get("id") and e["id"] != vid]
+        except Exception:
+            return []
+
+    seen, out = set(), []
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        for entries in ex.map(fetch, ids[:5]):
+            for e in entries:
+                if e.get("id") in seen:
+                    continue
+                seen.add(e.get("id"))
+                out.append(_entry(e))
+                if len(out) >= cap:
+                    return out
+    return out
+
+
+# ---------- Яндекс Музыка (yandex-music, OAuth device flow) ----------
+YM_TOKEN_FILE = CONFIG_DIR / "ym_token.json"
+_ym = {"client": None, "login": None}
+
+
+def ym_client():
+    if _ym["client"] is None:
+        from yandex_music import Client
+        token = None
+        if YM_TOKEN_FILE.exists():
+            token = json.loads(YM_TOKEN_FILE.read_text(encoding="utf-8")).get("token")
+        c = Client(token=token)
+        if hasattr(c, "init"):
+            c = c.init()
+        _ym["client"] = c
+    return _ym["client"]
+
+
+def ym_login_start():
+    from yandex_music import Client
+
+    c = Client()
+
+    def on_code(code):
+        _ym["login"] = {"state": "pending", "user_code": code.user_code, "url": code.verification_url}
+
+    def run():
+        try:
+            tok = c.device_auth(on_code, timeout=300)
+            token = c.token or getattr(tok, "access_token", None)
+            YM_TOKEN_FILE.write_text(json.dumps({"token": token}), encoding="utf-8")
+            _ym["client"] = c
+            _ym["login"] = {"state": "ok"}
+        except Exception as e:  # noqa: BLE001
+            _ym["login"] = {"state": "error", "err": str(e)}
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _ym_track(t):
+    albums = getattr(t, "albums", None) or []
+    dur = (getattr(t, "duration_ms", 0) or 0) // 1000
+    return {
+        "id": str(t.id),
+        "album": str(albums[0].id) if albums else "",
+        "title": t.title,
+        "artist": ", ".join(a.name for a in (getattr(t, "artists", None) or [])),
+        "duration": dur,
+        "durText": fmt_dur(dur),
+        "thumb": t.get_cover_url("200x200"),
+        "type": "ym",
+    }
+
+
+def ym_search(query, limit=15):
+    c = ym_client()
+    if not c.token:
+        return None
+    res = c.search(query, type_="track")
+    results = (res.tracks.results if res and res.tracks else []) or []
+    return filter_versions([_ym_track(t) for t in results[:limit]])
+
+
+# ---------- мультисервисная волна: лайки → похожие треки на всех площадках ----------
+_UA = "Mozilla/5.0 (X11; Linux x86_64) Firefox/143.0"
+_sc_cid = {"id": None}
+
+
+def sc_client_id():
+    """client_id SoundCloud из кэша yt-dlp, иначе вытаскиваем со страницы."""
+    if _sc_cid["id"]:
+        return _sc_cid["id"]
+    try:
+        p = Path.home() / ".cache/yt-dlp/soundcloud/client_id.json"
+        _sc_cid["id"] = json.loads(p.read_text()).get("data")
+    except Exception:
+        pass
+    if not _sc_cid["id"]:
+        try:
+            req = urllib.request.Request("https://soundcloud.com/", headers={"User-Agent": _UA})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                html = r.read().decode("utf-8", "ignore")
+            for src in reversed(re.findall(r'<script[^>]+src="([^"]+)"', html)):
+                req = urllib.request.Request(src, headers={"User-Agent": _UA})
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    js = r.read().decode("utf-8", "ignore")
+                m = re.search(r'client_id\s*:\s*"([0-9a-zA-Z]{32})"', js)
+                if m:
+                    _sc_cid["id"] = m.group(1)
+                    break
+        except Exception:
+            pass
+    return _sc_cid["id"]
+
+
+def _sc_get(path):
+    url = path if path.startswith("http") else "https://api-v2.soundcloud.com" + path
+    req = urllib.request.Request(url, headers={"User-Agent": _UA})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+
+
+def _sc_track(it):
+    dur = int((it.get("duration") or 0) / 1000)
+    thumb = it.get("artwork_url") or ""
+    if thumb:
+        thumb = re.sub(r"t\d+x\d+", "t300x300", thumb)
+    return {
+        "id": str(it["id"]),
+        "title": it.get("title"),
+        "artist": (it.get("user") or {}).get("username") or "",
+        "duration": dur,
+        "durText": fmt_dur(dur),
+        "url": it.get("permalink_url"),
+        "thumb": thumb or None,
+        "type": "sc",
+    }
+
+
+def sc_related(track_id, limit=12):
+    """Похожие треки SoundCloud (api-v2 related)."""
+    cid = sc_client_id()
+    if not cid:
+        return []
+    try:
+        data = _sc_get(f"/tracks/{track_id}/related?client_id={cid}&limit={limit}")
+    except Exception:
+        return []
+    return [_sc_track(it) for it in data.get("collection", [])
+            if it.get("kind") == "track" and it.get("id")]
+
+
+def ym_similar(track_id, limit=12):
+    """Похожие треки Яндекс Музыки."""
+    c = ym_client()
+    if not c.token:
+        return []
+    try:
+        sim = c.tracks_similar(track_id)
+    except Exception:
+        return []
+    out = []
+    for t in (getattr(sim, "similar_tracks", None) or [])[:limit]:
+        albums = getattr(t, "albums", None) or []
+        out.append({
+            "id": str(t.id),
+            "album": str(albums[0].id) if albums else "",
+            "title": t.title,
+            "artist": ", ".join(a.name for a in (getattr(t, "artists", None) or [])),
+            "duration": (getattr(t, "duration_ms", 0) or 0) // 1000,
+            "durText": fmt_dur((getattr(t, "duration_ms", 0) or 0) // 1000),
+            "thumb": t.get_cover_url("200x200"),
+            "type": "ym",
+        })
+    return out
+
+
+_YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def build_wave(cap=50):
+    """Волна из лайков по всем доступным площадкам: YT-радио + SC related + Яндекс similar."""
+    st = load_settings()
+    plats = st.get("wave_platforms", DEFAULT_SETTINGS["wave_platforms"])
+    likes = load_likes()
+    yt_ids = [t["id"] for t in likes if t.get("type") == "yt" and _YT_ID_RE.match(t.get("id") or "")][:3]
+    sc_ids = [t["id"] for t in likes if t.get("type") == "sc" and t.get("id")][:3]
+    ym_ids = [t["id"] for t in likes if t.get("type") == "ym" and t.get("id")][:3]
+    results = []
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        futs = []
+        if plats.get("yt"):
+            for vid in yt_ids:
+                futs.append(ex.submit(radio_from_seeds, [vid], 10, 30))
+        if plats.get("sc"):
+            for sid in sc_ids:
+                futs.append(ex.submit(sc_related, sid))
+        if plats.get("ym"):
+            for mid in ym_ids:
+                futs.append(ex.submit(ym_similar, mid))
+        for f in futs:
+            try:
+                results.extend(f.result() or [])
+            except Exception:
+                pass
+    import random
+    out = dedupe_wave(results)
+    random.shuffle(out)
+    return filter_versions(out)[:cap]
+
+
+_WAVE_NOISE = {"official", "video", "music", "audio", "track", "version", "hd", "hq", "lyric",
+               "lyrics", "visualizer", "explicit", "clean", "remaster", "remastered", "mv",
+               "4k", "1080p", "prod", "produced", "ft", "feat", "the", "a", "an", "of", "in", "on", "with"}
+
+
+def _wave_keys(t):
+    """Два ключа трека: точный и «мягкий» (без шума типа official video).
+
+    Нужны, чтобы одна и та же песня не попадала в волну дважды — даже если пришла
+    с другой площадки и называется чуть по-разному.
+    """
+    artist = _ns(str(t.get("artist") or "").split(",")[0].split("&")[0])
+    raw = unicodedata.normalize("NFKC", str(t.get("title") or "")).lower()
+    raw = re.sub(r"[\(\[][^\)\]]*[\)\]]", " ", raw)
+    parts = re.split(r"\s+[-–—:]\s+", raw, maxsplit=1)
+    if len(parts) == 2 and len(parts[0]) <= 40:
+        raw = parts[1]
+    words = [w for w in re.split(r"[^0-9a-zа-яё]+", raw) if w]
+    loose = " ".join(w for w in words if w not in _WAVE_NOISE)[:60]
+    return (artist + "|" + _ns(t.get("title")), artist + "|" + _ns(loose))
+
+
+def dedupe_wave(tracks, liked_ids=None, liked_keys=None):
+    """Убирает лайкнутые треки и повторы внутри списка."""
+    if liked_ids is None:
+        likes = load_likes()
+        liked_ids = {(t.get("type"), str(t.get("id"))) for t in likes}
+        liked_keys = set()
+        for t in likes:
+            liked_keys.update(_wave_keys(t))
+    seen, out = set(), []
+    for t in tracks:
+        if not t.get("id"):
+            continue
+        if (t.get("type"), str(t.get("id"))) in liked_ids:
+            continue
+        ks = _wave_keys(t)
+        if any(k in liked_keys for k in ks) or any(k in seen for k in ks):
+            continue
+        seen.update(ks)
+        out.append(t)
+    return out
+
+
+def wave_more(track_id, type_="yt", cap=25):
+    """Добавка к волне: похожее на конкретный трек его же площадки."""
+    try:
+        if type_ == "sc":
+            res = sc_related(track_id)
+        elif type_ == "ym":
+            res = ym_similar(track_id)
+        elif _YT_ID_RE.match(track_id or ""):
+            res = radio_from_seeds([track_id], 12, cap)
+        else:
+            res = []
+    except Exception:
+        res = []
+    return filter_versions(dedupe_wave(res))[:cap]
+
+
+# ---------- исполнители, альбомы, избранное ----------
+FAVORITES_FILE = CONFIG_DIR / "favorites.json"
+ARTIST_CACHE: dict = {}
+ALBUM_CACHE: dict = {}
+_MATCH_MIN = 55                      # порог совпадения имени, ниже — не считаем тем же артистом
+
+
+def load_favorites():
+    d = _load(FAVORITES_FILE)
+    return [f for f in d if isinstance(f, dict) and f.get("kind") and f.get("key")] if isinstance(d, list) else []
+
+
+def save_favorites(data):
+    _save(FAVORITES_FILE, data)
+
+
+def toggle_favorite(item):
+    """Добавляет/убирает исполнителя или альбом из избранного. Возвращает весь список."""
+    favs = load_favorites()
+    kind = str(item.get("kind") or "")
+    key = str(item.get("key") or "").strip()
+    if kind not in ("artist", "album") or not key:
+        return favs
+    pos = next((i for i, f in enumerate(favs) if f.get("kind") == kind and str(f.get("key")) == key), None)
+    if pos is not None:
+        favs.pop(pos)
+    else:
+        favs.insert(0, {
+            "kind": kind,
+            "key": key,
+            "name": str(item.get("name") or "")[:120],
+            "cover": item.get("cover") or "",
+            "sub": str(item.get("sub") or "")[:80],
+        })
+    save_favorites(favs)
+    return favs
+
+
+def _ns(s):
+    """Нормализация имени: нижний регистр, только буквы/цифры (включая кириллицу)."""
+    s = unicodedata.normalize("NFKC", str(s or "")).lower()
+    return re.sub(r"[^0-9a-zа-яё]+", "", s)
+
+
+def _name_score(a, b):
+    """Насколько два имени — один и тот же артист: 0..100."""
+    na, nb = _ns(a), _ns(b)
+    if not na or not nb:
+        return 0
+    if na == nb:
+        return 100
+    if na in nb or nb in na:
+        return max(0, 90 - abs(len(na) - len(nb)))
+    wa = {w for w in re.split(r"[^0-9a-zа-яё]+", str(a or "").lower()) if w}
+    wb = {w for w in re.split(r"[^0-9a-zа-яё]+", str(b or "").lower()) if w}
+    inter = wa & wb
+    return int(60 * len(inter) / min(len(wa), len(wb))) if inter else 0
+
+
+def _try(fn, default=None):
+    try:
+        r = fn()
+        return default if r is None else r
+    except Exception:
+        return default
+
+
+def ym_find_artist(name, ym_id=None):
+    """Ищем исполнителя в Яндексе: по готовому id или по совпадению имени."""
+    c = ym_client()
+    if not c.token:
+        return None
+    if ym_id and str(ym_id).isdigit():
+        got = _try(lambda: c.artists([ym_id]))
+        if got:
+            return got[0]
+    if not name:
+        return None
+    res = _try(lambda: c.search(name, type_="artist"))
+    arts = (res.artists.results if res and res.artists else []) or []
+    best, bs = None, 0
+    for x in arts:
+        s = _name_score(getattr(x, "name", None), name)
+        if s > bs:
+            best, bs = x, s
+    return best if bs >= _MATCH_MIN else None
+
+
+def _yt_flat(query, limit=25):
+    now = time.time()
+    key = ("flat", limit, query)
+    hit = SEARCH_CACHE.get(key)
+    if hit and now - hit[0] < CACHE_TTL:
+        return hit[1]
+    res = ytdlp(["--flat-playlist", "-J", f"ytsearch{limit}:{query}"], timeout=75)
+    out = []
+    if res.returncode == 0:
+        try:
+            out = [e for e in json.loads(res.stdout).get("entries", []) if e.get("id")]
+        except Exception:
+            out = []
+    SEARCH_CACHE[key] = (now, out)
+    return out
+
+
+def yt_artist(name, limit=40):
+    """Топ треков исполнителя на YouTube: находим его канал и берём самое просматриваемое."""
+    entries = _yt_flat(name, 60)
+    if not entries:
+        return None, []
+    groups = {}
+    for e in entries:
+        cid = e.get("channel_id") or e.get("uploader_id") or ""
+        g = groups.setdefault(cid, {"name": e.get("channel") or e.get("uploader") or "", "items": []})
+        g["items"].append(e)
+    best_cid, best_score = None, 0
+    for cid, g in groups.items():
+        s = _name_score(g["name"], name)
+        if s > best_score:
+            best_cid, best_score = cid, s
+    chan = None
+    if best_cid and best_score >= _MATCH_MIN:
+        chan = {"id": best_cid, "name": groups[best_cid]["name"]}
+        items = groups[best_cid]["items"]
+    else:
+        items = entries
+    items = sorted(items, key=lambda e: -int(e.get("view_count") or 0))
+    tracks = [_entry(e) for e in items[:limit] if e.get("id")]
+    return chan, tracks
+
+
+def sc_artist(name, limit=40):
+    """Треки исполнителя на SoundCloud: сначала его профиль, иначе поиск по совпадению имени."""
+    cid = sc_client_id()
+    if not cid:
+        return None, []
+    q = urllib.parse.quote(name)
+    user = None
+    try:
+        users = _sc_get(f"/search/users?q={q}&client_id={cid}&limit=5").get("collection", [])
+        best, bs = None, 0
+        for u in users:
+            s = _name_score(u.get("username"), name)
+            if s > bs:
+                best, bs = u, s
+        if best and bs >= _MATCH_MIN:
+            user = best
+    except Exception:
+        pass
+    if user:
+        data = _try(lambda: _sc_get(
+            f"/users/{user['id']}/tracks?client_id={cid}&limit=60&track_types=all")) or {}
+        items = [it for it in data.get("collection", []) if it.get("kind") == "track" and it.get("id")]
+        info = {
+            "id": str(user.get("id")),
+            "name": user.get("username") or "",
+            "avatar": user.get("avatar_url") or "",
+            "followers": user.get("followers_count"),
+            "tracks": user.get("track_count"),
+        }
+    else:
+        data = _try(lambda: _sc_get(f"/search/tracks?q={q}&client_id={cid}&limit=20")) or {}
+        items = [it for it in data.get("collection", [])
+                 if it.get("kind") == "track" and it.get("id")
+                 and _name_score((it.get("user") or {}).get("username"), name) >= _MATCH_MIN]
+        info = None
+    items.sort(key=lambda it: -int(it.get("playback_count") or 0))
+    seen, out = set(), []
+    for it in items:
+        if it["id"] in seen:
+            continue
+        seen.add(it["id"])
+        out.append(_sc_track(it))
+        if len(out) >= limit:
+            break
+    return info, out
+
+
+def _ym_artist_extras(a):
+    """Популярные треки, альбомы и похожие исполнителя Яндекса."""
+    c = ym_client()
+    prof = {"popular": [], "albums": [], "similar": []}
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        f_tr = ex.submit(_try, lambda: c.artists_tracks(a.id, page_size=50))
+        f_al = ex.submit(_try, lambda: c.artists_direct_albums(a.id, page_size=24, sort_by="year"))
+        f_si = ex.submit(_try, lambda: c.artists_similar(a.id))
+        tr, al, si = f_tr.result(), f_al.result(), f_si.result()
+
+    prof["popular"] = filter_versions([_ym_track(t) for t in ((getattr(tr, "tracks", None)) or [])])
+
+    seen, albums = set(), []
+    for x in ((getattr(al, "albums", None)) or []):
+        k = (_ns(getattr(x, "title", None)), getattr(x, "year", None))
+        if k in seen:
+            continue
+        seen.add(k)
+        albums.append({
+            "id": str(x.id),
+            "title": getattr(x, "title", None),
+            "year": getattr(x, "year", None),
+            "genre": getattr(x, "genre", None),
+            "track_count": getattr(x, "track_count", None),
+            "cover": _try(lambda: x.get_cover_url("200x200")),
+        })
+    prof["albums"] = sorted(albums, key=lambda x: -(x["year"] or 0))   # новые релизы сверху
+
+    sim = []
+    for x in ((getattr(si, "similar_artists", None)) or [])[:10]:
+        sim.append({
+            "id": str(x.id),
+            "name": getattr(x, "name", None),
+            "cover": _try(lambda: x.cover.get_url(size="150x150") if x.cover else None),
+        })
+    prof["similar"] = sim
+    return prof
+
+
+def artist_profile(name, ym_id=None):
+    """Профиль исполнителя: Яндекс (треки/альбомы/похожие) + топ с YouTube + SoundCloud."""
+    key = (_ns(name), str(ym_id or ""))
+    hit = ARTIST_CACHE.get(key)
+    if hit and time.time() - hit[0] < CACHE_TTL:
+        return hit[1]
+
+    prof = {
+        "name": name, "cover": None, "genres": [], "ym_id": None,
+        "yt_channel": None, "sc_user": None,
+        "popular": [], "albums": [], "similar": [], "yt": [], "sc": [],
+    }
+    a = ym_find_artist(name, ym_id)
+    if a:
+        prof["ym_id"] = str(a.id)
+        prof["name"] = getattr(a, "name", None) or name
+        prof["genres"] = (getattr(a, "genres", None) or [])[:4]
+        prof["cover"] = _try(lambda: a.cover.get_url(size="300x300") if a.cover else None)
+
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        f_ym = ex.submit(_try, lambda: _ym_artist_extras(a)) if a else None
+        f_yt = ex.submit(_try, lambda: yt_artist(prof["name"] if a else name))
+        f_sc = ex.submit(_try, lambda: sc_artist(name))
+        if f_ym:
+            prof.update(f_ym.result() or {})
+        chan, yt_tracks = f_yt.result() or (None, [])
+        prof["yt_channel"], prof["yt"] = chan, filter_versions(yt_tracks)
+        sc_user, sc_tracks = f_sc.result() or (None, [])
+        prof["sc_user"], prof["sc"] = sc_user, filter_versions(sc_tracks)
+
+    if not prof["cover"] and prof["albums"]:
+        prof["cover"] = prof["albums"][0].get("cover")
+    # сводный топ: хиты Яндекса, потом уникальное с YouTube и SoundCloud (без повторов одной песни)
+    top, seen_top = [], set()
+    for group in (prof["popular"], prof["yt"], prof["sc"]):
+        for t in group:
+            ks = _wave_keys(t)
+            if any(k in seen_top for k in ks):
+                continue
+            seen_top.update(ks)
+            top.append(t)
+    prof["top"] = top
+    prof["key"] = ("ym:" + prof["ym_id"]) if prof["ym_id"] else ("n:" + _ns(prof["name"]))
+    ARTIST_CACHE[key] = (time.time(), prof)
+    return prof
+
+
+def album_info(album_id):
+    """Альбом Яндекса вместе с треками."""
+    if not album_id or not str(album_id).isdigit():
+        return None
+    hit = ALBUM_CACHE.get(str(album_id))
+    if hit and time.time() - hit[0] < CACHE_TTL:
+        return hit[1]
+    c = ym_client()
+    if not c.token:
+        return None
+    al = c.albums_with_tracks(album_id)
+    if not al:
+        return None
+    tracks = []
+    for vol in (getattr(al, "volumes", None) or []):
+        tracks.extend(_ym_track(t) for t in vol)
+    info = {
+        "id": str(al.id),
+        "title": getattr(al, "title", None),
+        "year": getattr(al, "year", None),
+        "genre": getattr(al, "genre", None),
+        "artist": ", ".join(x.name for x in (getattr(al, "artists", None) or [])),
+        "cover": _try(lambda: al.get_cover_url("400x400")),
+        "track_count": getattr(al, "track_count", None) or len(tracks),
+        "tracks": filter_versions(tracks),
+        "type": "album",
+        "key": "ym:" + str(al.id),
+    }
+    ALBUM_CACHE[str(al.id)] = (time.time(), info)
+    return info
+
+
+def import_playlist(url, cap=200):
+    """Импорт плейлиста/списка по ссылке: YouTube или SoundCloud."""
+    res = ytdlp(["--flat-playlist", "-J", url], timeout=120)
+    if res.returncode != 0:
+        return []
+    data = json.loads(res.stdout)
+    if isinstance(data.get("entries"), list):
+        entries = data["entries"]
+    elif data.get("id") or data.get("url"):
+        entries = [data]
+    else:
+        entries = []
+    out = []
+    for e in entries:
+        if not (e.get("id") or e.get("url")):
+            continue
+        out.append(_entry(e))
+        if len(out) >= cap:
+            break
+    return out
+
+
+def _yt_stream(video_url):
+    res = ytdlp(["-g", "-f", "bestaudio[ext=m4a]/bestaudio/best", video_url])
+    if res.returncode != 0:
+        return None
+    lines = res.stdout.strip().splitlines()
+    return lines[0] if lines else None
+
+
+def _cache_key(video_url):
+    """Один и тот же трек с разных ссылок (youtube.com / music.youtube.com / с list=) — один ключ."""
+    m = re.search(r"(?:v=|/videos/|embed/|youtu\.be/)([A-Za-z0-9_-]{11})", video_url or "")
+    return m.group(1) if m else video_url
+
+
+def _prune_sc_cache(max_age_days=7):
+    try:
+        now = time.time()
+        for f in SC_CACHE_DIR.glob("*"):
+            if f.is_file() and now - f.stat().st_mtime > max_age_days * 86400:
+                f.unlink()
+    except Exception:
+        pass
+
+
+def _sc_resolve(video_url):
+    """SoundCloud: прогрессивный формат, иначе HLS-только — качаем в кэш на диск."""
+    res = ytdlp(["-g", "-f", "bestaudio/best", video_url], timeout=45)
+    if res.returncode == 0 and res.stdout.strip():
+        cand = res.stdout.strip().splitlines()[0]
+        if ".m3u8" not in cand:
+            return cand                      # настоящий прогрессивный файл
+    # HLS-only: браузер не ест .m3u8 — скачиваем файл и играем локально
+    SC_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    res = ytdlp(["-x", "--audio-format", "m4a", "--audio-quality", "0", "--no-playlist",
+                 "-o", str(SC_CACHE_DIR / "%(id)s.%(ext)s"),
+                 "--print", "after_move:filepath", video_url], timeout=180)
+    path = None
+    for line in reversed(res.stdout.strip().splitlines()):
+        line = line.strip()
+        if line.startswith("/") and line.endswith(".m4a"):
+            path = line
+            break
+    if not path or not os.path.exists(path):
+        files = sorted(SC_CACHE_DIR.glob("*.m4a"), key=lambda f: f.stat().st_mtime, reverse=True)
+        path = str(files[0]) if files and res.returncode == 0 else None
+    if not path:
+        return None
+    _prune_sc_cache()
+    return "/api/cachefile?f=" + urllib.parse.quote(os.path.basename(path))
+
+
+def resolve_audio(video_url, title=None, artist=None, refresh=False):
+    """Ссылка на аудиопоток. Кэш на диске; SoundCloud — через файл-кэш; промах — фолбэк-поиск."""
+    key = _cache_key(video_url)
+    now = time.time()
+    if not refresh:
+        with _cache_lock:
+            hit = URL_CACHE.get(key)
+        if hit and now - hit[0] < URL_CACHE_TTL:
+            return hit[1]
+    if "soundcloud.com" in (video_url or ""):
+        url = _sc_resolve(video_url)
+    else:
+        url = _yt_stream(video_url)
+        if not url and (title or artist):
+            # трек мёртв/заблокирован — ищем живой аналог по названию
+            q = " ".join(x for x in (artist, title) if x)
+            res = ytdlp(["--flat-playlist", "-J", f"ytsearch1:{q} audio"])
+            try:
+                entries = json.loads(res.stdout).get("entries", [])
+                if entries:
+                    url = _yt_stream(entries[0].get("url") or entries[0].get("id"))
+            except Exception:
+                pass
+    if url:
+        with _cache_lock:
+            URL_CACHE[key] = [now, url]
+        _save_url_cache()
+    return url
+
+
+def local_tracks():
+    out = []
+    if MUSIC_DIR.exists():
+        for p in sorted(MUSIC_DIR.rglob("*")):
+            if p.is_file() and p.suffix.lower() in AUDIO_EXTS:
+                out.append({"path": str(p), "name": p.stem, "artist": "", "type": "local"})
+    return out
+
+
+def safe_local_path(raw):
+    p = Path(raw).resolve()
+    root = MUSIC_DIR.resolve()
+    if root not in p.parents and p != root:
+        return None
+    return p if p.is_file() else None
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, code, body=b"", ctype="application/json; charset=utf-8", extra=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, code, obj):
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n) or b"{}")
+
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(u.query)
+        if u.path in ("/", "/index.html"):
+            self._send(200, INDEX_HTML.read_bytes(), "text/html; charset=utf-8")
+        elif u.path == "/api/search":
+            query = (q.get("q") or [""])[0].strip()
+            src = (q.get("src") or ["yt"])[0]
+            if not query:
+                return self._json(200, [])
+            try:
+                if src == "ym":
+                    res = ym_search(query)
+                    if res is None:
+                        return self._json(200, {"error": "auth"})
+                    return self._json(200, res)
+                self._json(200, search_music(query, src=src))
+            except Exception as e:
+                self._json(500, {"error": str(e)})
+        elif u.path == "/api/ym/status":
+            self._json(200, {"authed": bool(ym_client().token), "login": _ym["login"]})
+        elif u.path == "/api/ym/stream":
+            self._ym_stream((q.get("id") or [""])[0])
+        elif u.path == "/api/import":
+            url = (q.get("url") or [""])[0].strip()
+            try:
+                self._json(200, import_playlist(url) if url else [])
+            except Exception as e:
+                self._json(500, {"error": str(e)})
+        elif u.path == "/api/radio":
+            ids = [i for i in (q.get("ids") or [""])[0].split(",") if i]
+            try:
+                self._json(200, radio_from_seeds(ids))
+            except Exception as e:
+                self._json(500, {"error": str(e)})
+        elif u.path == "/api/wave":
+            try:
+                self._json(200, build_wave())
+            except Exception as e:
+                self._json(500, {"error": str(e)})
+        elif u.path == "/api/wave/more":
+            tid = (q.get("id") or [""])[0]
+            ttype = (q.get("type") or ["yt"])[0]
+            try:
+                self._json(200, wave_more(tid, ttype))
+            except Exception as e:
+                self._json(500, {"error": str(e)})
+        elif u.path == "/api/artist":
+            name = (q.get("name") or [""])[0].strip()
+            ym_id = (q.get("id") or [""])[0].strip()
+            if not name and not ym_id:
+                return self._json(400, {"error": "нет имени исполнителя"})
+            try:
+                prof = artist_profile(name, ym_id)
+                if not prof.get("ym_id") and not prof.get("yt") and not prof.get("sc"):
+                    return self._json(200, {"error": "не нашёл такого исполнителя"})
+                self._json(200, prof)
+            except Exception as e:
+                self._json(500, {"error": str(e)})
+        elif u.path == "/api/album":
+            aid = (q.get("id") or [""])[0].strip()
+            try:
+                info = album_info(aid)
+                if not info:
+                    return self._json(404, {"error": "альбом не найден"})
+                self._json(200, info)
+            except Exception as e:
+                self._json(500, {"error": str(e)})
+        elif u.path == "/api/favorites":
+            self._json(200, load_favorites())
+        elif u.path == "/api/settings":
+            self._json(200, load_settings())
+        elif u.path == "/api/stats":
+            sc_files = [f for f in SC_CACHE_DIR.glob("*") if f.is_file()] if SC_CACHE_DIR.exists() else []
+            sc_bytes = sum(f.stat().st_size for f in sc_files)
+            with _cache_lock:
+                url_cache_n = len(URL_CACHE)
+            self._json(200, {
+                "history": len(load_history()),
+                "likes": len(load_likes()),
+                "playlists": len(load_playlists()),
+                "cache_files": len(sc_files),
+                "cache_mb": round(sc_bytes / 1e6, 1),
+                "url_cache": url_cache_n,
+            })
+        elif u.path == "/api/resolve":
+            vurl = (q.get("v") or [""])[0]
+            title = (q.get("title") or [""])[0]
+            artist = (q.get("artist") or [""])[0]
+            refresh = (q.get("refresh") or ["0"])[0] == "1"
+            url = resolve_audio(vurl, title=title, artist=artist, refresh=refresh) if vurl else None
+            self._json(200, {"url": url} if url else {"error": "не удалось получить поток"})
+        elif u.path == "/api/warm":
+            # префетч: прогреваем кэш следующего трека, не мешая основному потоку
+            threading.Thread(
+                target=lambda: resolve_audio(
+                    (q.get("v") or [""])[0],
+                    title=(q.get("title") or [""])[0],
+                    artist=(q.get("artist") or [""])[0],
+                ),
+                daemon=True,
+            ).start()
+            self._json(200, {"ok": True})
+        elif u.path == "/api/local":
+            self._json(200, local_tracks())
+        elif u.path == "/api/playlists":
+            self._json(200, load_playlists())
+        elif u.path == "/api/likes":
+            self._json(200, load_likes())
+        elif u.path == "/api/history":
+            self._json(200, load_history())
+        elif u.path == "/api/localfile":
+            p = safe_local_path((q.get("p") or [""])[0])
+            if not p:
+                return self._json(404, {"error": "нет такого файла"})
+            self._serve_audio(p)
+        elif u.path == "/api/cachefile":
+            name = os.path.basename((q.get("f") or [""])[0])   # basename — защита от ../
+            p = (SC_CACHE_DIR / name).resolve()
+            if SC_CACHE_DIR.resolve() not in p.parents or not p.is_file():
+                return self._json(404, {"error": "нет такого файла"})
+            self._serve_audio(p)
+        else:
+            self._json(404, {"error": "not found"})
+
+    def do_POST(self):
+        u = urllib.parse.urlparse(self.path)
+        data = self._body()
+        if u.path == "/api/playlists/save":
+            name = (data.get("name") or "").strip()
+            if not name:
+                return self._json(400, {"error": "нет имени"})
+            tracks = data.get("tracks") or []
+            pls = load_playlists()
+            for i, pl in enumerate(pls):
+                if pl["name"] == name:
+                    pls[i]["tracks"] = tracks
+                    break
+            else:
+                pls.append({"name": name, "tracks": tracks})
+            save_playlists(pls)
+            return self._json(200, pls)
+        elif u.path == "/api/playlists/delete":
+            pls = [pl for pl in load_playlists() if pl["name"] != data.get("name")]
+            save_playlists(pls)
+            return self._json(200, pls)
+        elif u.path == "/api/ym/login":
+            ym_login_start()
+            time.sleep(1.5)
+            return self._json(200, _ym["login"] or {"state": "pending"})
+        elif u.path == "/api/likes/save":
+            tracks = data.get("tracks") if isinstance(data, dict) else data
+            save_likes(tracks or [])
+            return self._json(200, tracks or [])
+        elif u.path == "/api/history/add":
+            tracks = data.get("tracks") if isinstance(data, dict) else data
+            return self._json(200, add_history(tracks or []))
+        elif u.path == "/api/settings":
+            st = load_settings()
+            if isinstance(data, dict):
+                for k, v in data.items():
+                    if k == "wave_platforms" and isinstance(v, dict):
+                        st["wave_platforms"] = {**st["wave_platforms"], **v}
+                    else:
+                        st[k] = v
+            save_settings(st)
+            return self._json(200, st)
+        elif u.path == "/api/favorites/toggle":
+            return self._json(200, toggle_favorite(data if isinstance(data, dict) else {}))
+        elif u.path == "/api/clear/history":
+            _save(HISTORY_FILE, [])
+            return self._json(200, {"ok": True})
+        elif u.path == "/api/clear/cache":
+            freed = 0
+            if SC_CACHE_DIR.exists():
+                for f in SC_CACHE_DIR.glob("*"):
+                    if f.is_file():
+                        freed += f.stat().st_size
+                        f.unlink()
+            with _cache_lock:
+                URL_CACHE.clear()
+            _save_url_cache()
+            return self._json(200, {"ok": True, "freed_mb": round(freed / 1e6, 1)})
+        else:
+            self._json(404, {"error": "not found"})
+
+    def _ym_stream(self, track_id):
+        try:
+            c = ym_client()
+            tracks = c.tracks([int(track_id)])
+            t = tracks[0] if isinstance(tracks, list) else tracks
+            infos = t.get_download_info()
+            if not infos:
+                return self._json(404, {"error": "для трека нет потоков (проверь подписку)"})
+            best = max(infos, key=lambda d: d.bitrate_in_kbps or 0)
+            self.send_response(302)
+            self.send_header("Location", best.get_direct_link())
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        except Exception as e:
+            try:
+                self._json(500, {"error": str(e)})
+            except Exception:
+                pass
+
+    def _serve_audio(self, p: Path):
+        size = p.stat().st_size
+        start, end = 0, size - 1
+        code = 200
+        rng = self.headers.get("Range")
+        if rng and rng.startswith("bytes="):
+            try:
+                a, b = rng[6:].split("-", 1)
+                start = int(a) if a else 0
+                end = int(b) if b else size - 1
+                code = 206
+            except ValueError:
+                pass
+        end = min(end, size - 1)
+        ctype = {
+            ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".flac": "audio/flac",
+            ".ogg": "audio/ogg", ".opus": "audio/opus", ".wav": "audio/wav",
+            ".aac": "audio/aac", ".webm": "audio/webm", ".mp4": "video/mp4",
+        }.get(p.suffix.lower(), "application/octet-stream")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        if code == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        with p.open("rb") as f:
+            f.seek(start)
+            remaining = end - start + 1
+            while remaining > 0:
+                chunk = f.read(min(64 * 1024, remaining))
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+                remaining -= len(chunk)
+
+
+def main():
+    _load_url_cache()
+    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    print(f"tune: http://{HOST}:{PORT} (кэш стримов: {len(URL_CACHE)} записей)")
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
