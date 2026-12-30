@@ -10,52 +10,71 @@ if exist "%VPY%" if exist "%VYTDLP%" goto run
 
 echo tune: first run - automatic install
 
-rem --- 1) find Python: py launcher / python in PATH / standard install folder ---
+rem --- 1) find a WORKING Python: py launcher / python in PATH / standard folder ---
 set "PYEXE="
 where py >nul 2>nul
 if not errorlevel 1 set "PYEXE=py"
-if defined PYEXE goto python_ok
+if defined PYEXE goto verify_python
 where python >nul 2>nul
 if not errorlevel 1 set "PYEXE=python"
-if defined PYEXE goto python_ok
+if defined PYEXE goto verify_python
 for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do if exist "%%D\python.exe" set "PYEXE=%%D\python.exe"
-if defined PYEXE goto python_ok
+if defined PYEXE goto verify_python
 
-echo tune: Python 3.10+ not found. Trying winget install...
+rem --- 1b) nothing usable found - install Python automatically ---
+:install_python
+set "TRIED_INSTALL=1"
+echo tune: no working Python found - installing Python 3.12 automatically...
+echo tune: this takes a few minutes, please wait.
+where winget >nul 2>nul
+if errorlevel 1 goto install_python_web
+echo tune: installing via winget ...
 winget install -e --id Python.Python.3.12 --silent --accept-package-agreements --accept-source-agreements
 where py >nul 2>nul
 if not errorlevel 1 set "PYEXE=py"
-if defined PYEXE goto python_ok
 for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do if exist "%%D\python.exe" set "PYEXE=%%D\python.exe"
-if defined PYEXE goto python_ok
+if defined PYEXE goto verify_python
 
-echo.
-echo tune: could not install Python automatically.
-echo Install Python 3.10+ manually from https://www.python.org/downloads/
-echo and tick "Add python.exe to PATH", then run start-tune.bat again.
-goto end_err
+rem --- 1c) winget did not help - download the installer from python.org ---
+:install_python_web
+echo tune: downloading Python installer from python.org ...
+powershell -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe' -OutFile (Join-Path $env:TEMP 'tune-python-installer.exe')"
+if not exist "%TEMP%\tune-python-installer.exe" goto no_python
+echo tune: installing Python silently (for current user only) ...
+"%TEMP%\tune-python-installer.exe" /quiet InstallAllUsers=0 PrependPath=1 Include_launcher=1 Include_test=0
+set "PYEXE=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
+if not exist "%PYEXE%" for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do if exist "%%D\python.exe" set "PYEXE=%%D\python.exe"
 
-:python_ok
-rem --- make sure the found Python actually works (Store stub fails here) ---
-%PYEXE% --version >nul 2>nul
-if errorlevel 1 goto broken_python
+:verify_python
+if not defined PYEXE goto no_python
+"%PYEXE%" --version >nul 2>nul
+if errorlevel 1 goto python_broken
 echo tune: using Python:
-%PYEXE% --version
+"%PYEXE%" --version
+goto python_done
+
+:python_broken
+if defined TRIED_INSTALL goto no_python
+echo tune: the Python found does not work (maybe a Microsoft Store stub)
+echo tune: - trying to install a real Python instead...
+goto install_python
+
+:python_done
 
 rem --- 2) virtual environment ---
 if not exist "%VPY%" (
   echo tune: creating virtual environment .venv ...
-  %PYEXE% -m venv .venv
+  "%PYEXE%" -m venv .venv
 )
 "%VPY%" -m pip --version >nul 2>nul
 if errorlevel 1 (
   echo tune: pip is missing inside .venv - recreating ...
-  %PYEXE% -m venv --clear .venv
+  "%PYEXE%" -m venv --clear .venv
 )
 if not exist "%VPY%" (
   echo tune: failed to create .venv
   echo tune: Python used: %PYEXE%
-  %PYEXE% --version 2>nul
+  "%PYEXE%" --version 2>nul
   goto end_err
 )
 
@@ -92,11 +111,10 @@ echo On the repository page press the green Code button and
 echo "Download ZIP", unzip it, then run start-tune.bat from there.
 goto end_err
 
-:broken_python
+:no_python
 echo.
-echo tune: the Python found does not actually work - this is most likely
-echo the Microsoft Store stub, not a real Python.
-echo Install a real Python 3.10+ from https://www.python.org/downloads/
+echo tune: could not install Python automatically.
+echo Install Python 3.10+ manually from https://www.python.org/downloads/
 echo and tick "Add python.exe to PATH" in the installer,
 echo then run start-tune.bat again.
 goto end_err
