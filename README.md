@@ -16,15 +16,20 @@
 
 ## Установка и запуск
 
+### Linux
+
+Нужен Python 3.10+. Все команды — из папки репозитория:
+
 ```sh
 git clone https://github.com/sqwuzze/tune.git && cd tune
-./start-tune.sh
+python3 -m venv .venv
+.venv/bin/pip install yt-dlp
+.venv/bin/pip install -r requirements.txt   # опционально: Яндекс Музыка и обложки
+.venv/bin/python tune.py
 ```
 
-Открыть <http://127.0.0.1:8787>.
-
-`start-tune.sh` делает всё сам: создаёт `.venv`, ставит в него `yt-dlp` и
-опциональные пакеты (`yandex-music`, `mutagen`), затем запускает плеер.
+Открыть <http://127.0.0.1:8787>. Если опциональные пакеты не ставятся —
+плеер работает и без них (без Яндекса и обложек).
 
 ### Windows
 

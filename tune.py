@@ -25,7 +25,7 @@ try:                       # опционально: метаданные и о�
 except ImportError:
     MutagenFile = None
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 
 HOST = os.getenv("TUNE_HOST", "127.0.0.1")   # TUNE_HOST=0.0.0.0 — доступ из локальной сети
 PORT = int(os.getenv("TUNE_PORT", "8787"))
