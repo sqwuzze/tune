@@ -1428,8 +1428,19 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._json(500, {"error": str(e)})
         elif u.path == "/api/ym/status":
-            self._json(200, {"authed": bool(ym_client().token),
-                             "login": _ym["login"], "account": ym_account()})
+            c = ym_client()
+            authed = bool(c.token)
+            acc = ym_account()
+            if authed and acc is None:
+                acc = _ym_fetch_account(c.token)       # токен сохранился до account — подтянуть имя
+                if acc:
+                    try:
+                        d = json.loads(YM_TOKEN_FILE.read_text(encoding="utf-8")) if YM_TOKEN_FILE.exists() else {}
+                        d["account"] = acc
+                        YM_TOKEN_FILE.write_text(json.dumps(d), encoding="utf-8")
+                    except Exception:
+                        pass
+            self._json(200, {"authed": authed, "login": _ym["login"], "account": acc})
         elif u.path == "/api/ym/stream":
             self._ym_stream((q.get("id") or [""])[0])
         elif u.path == "/api/import":

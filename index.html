@@ -1068,9 +1068,14 @@ async function renderSettings(){
   const ymOut = $("#ym-out");
   if(ymOut) ymOut.onclick = async () => {
     if(!confirm("Выйти из аккаунта Яндекса? Треки Яндекса и новинки перестанут работать.")) return;
-    await api("/api/ym/logout", {method:"POST"});
-    status("вышли из Яндекс Музыки");
-    renderSettings();
+    let r = null;
+    try{ r = await api("/api/ym/logout", {method:"POST"}); }catch{}
+    if(r && r.authed === false){
+      status("вышли из Яндекс Музыки");
+      renderSettings();
+    } else {
+      status("выйти не вышло: похоже, сервер запущен до обновления — перезапусти tune.py");
+    }
   };
   $("#clr-hist").onclick = async () => {
     if(!confirm("Очистить историю прослушивания?")) return;
