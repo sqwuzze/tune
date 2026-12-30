@@ -19,6 +19,11 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+try:                       # опционально: метаданные и обложки локальных файлов
+    from mutagen import File as MutagenFile
+except ImportError:
+    MutagenFile = None
+
 HOST = "127.0.0.1"
 PORT = int(os.getenv("TUNE_PORT", "8787"))
 CONFIG_DIR = Path(os.getenv("TUNE_CONFIG", Path.home() / ".config" / "tune"))
@@ -31,6 +36,7 @@ DEFAULT_SETTINGS = {
     "volume": 0.8,              # громкость запоминается между сессиями
     "pitch": False,             # True = сохранять высоту голоса (без slowed-эффекта)
 }
+PLAYER_FILE = CONFIG_DIR / "player.json"
 MUSIC_DIR = Path(os.getenv("TUNE_MUSIC", Path.home() / "Music")).expanduser()
 AUDIO_EXTS = {".mp3", ".flac", ".ogg", ".opus", ".m4a", ".wav", ".aac", ".webm", ".mp4"}
 CACHE_TTL = 1800
@@ -821,6 +827,64 @@ def import_playlist(url, cap=200):
     return out
 
 
+def playlist_to_m3u(pl):
+    """Плейлист → текст M3U. Треки без прямой ссылки (Яндекс, локальные) пропускаются с пометкой."""
+    lines = ["#EXTM3U", f"# tune: {pl.get('name', '')}"]
+    skipped = 0
+    for t in pl.get("tracks", []):
+        title = " - ".join(x for x in (t.get("artist"), t.get("title")) if x) or "tune"
+        if not t.get("url"):
+            skipped += 1
+            lines.append(f"# пропущен (нет прямой ссылки): {title}")
+            continue
+        try:
+            dur = int(t.get("duration") or -1)
+        except (TypeError, ValueError):
+            dur = -1
+        lines.append(f"#EXTINF:{dur},{title}")
+        lines.append(t["url"])
+    if skipped:
+        lines.append(f"# всего пропущено: {skipped}")
+    return "\n".join(lines) + "\n"
+
+
+def parse_m3u(text):
+    """Текст M3U → список треков: #EXTINF:длительность,исполнитель - название + строка-ссылка."""
+    out = []
+    pending = {}
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.upper().startswith("#EXTINF"):
+            body = line.split(":", 1)[1] if ":" in line else ""
+            sec, _, title = body.partition(",")
+            try:
+                sec = int(float(sec))
+            except ValueError:
+                sec = None
+            pending = {"duration": sec if sec and sec > 0 else None, "title": title.strip()}
+        elif line.startswith("#"):
+            continue
+        elif "://" in line:
+            title = pending.get("title") or ""
+            artist = ""
+            if " - " in title:
+                artist, title = title.split(" - ", 1)
+            out.append({
+                "id": _cache_key(line) if "youtube" in line or "youtu.be" in line else line,
+                "title": title or line,
+                "artist": artist,
+                "duration": pending.get("duration"),
+                "durText": fmt_dur(pending.get("duration")),
+                "url": line,
+                "thumb": None,
+                "type": "sc" if "soundcloud.com" in line else "yt",
+            })
+            pending = {}
+    return out
+
+
 def _yt_stream(video_url):
     res = ytdlp(["-g", "-f", "bestaudio[ext=m4a]/bestaudio/best", video_url])
     if res.returncode != 0:
@@ -902,12 +966,132 @@ def resolve_audio(video_url, title=None, artist=None, refresh=False):
     return url
 
 
+_META_CACHE: dict = {}     # path -> (mtime, size, tags): теги читаем один раз на файл
+
+
+def _image_mime(data):
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return "application/octet-stream"
+
+
+def _read_tags(p):
+    """title/artist/album/duration из тегов файла (mutagen); {} если нет тегов."""
+    if MutagenFile is None:
+        return {}
+    try:
+        f = MutagenFile(str(p))
+    except Exception:
+        return {}
+    if f is None:
+        return {}
+    meta = {}
+    try:
+        length = int(getattr(getattr(f, "info", None), "length", 0) or 0)
+        if length > 0:
+            meta["duration"] = length
+    except Exception:
+        pass
+    tags = getattr(f, "tags", None)
+    if not tags:
+        return meta
+    # имена тегов разные у форматов: ID3-кадры (TIT2), Vorbis (title), MP4-атомы (\xa9nam)
+    low = {}
+    try:
+        for k, v in tags.items():
+            low.setdefault(str(k).lower().replace("\xa9", ""), v)
+    except Exception:
+        return meta
+
+    def first(v):
+        if isinstance(v, (list, tuple)):
+            v = v[0] if v else None
+        return str(v).strip() if v is not None else ""
+
+    for field, names in (
+        ("title", ("tit2", "title", "nam")),
+        ("artist", ("tpe1", "artist", "art")),
+        ("album", ("talb", "album", "alb")),
+    ):
+        for n in names:
+            v = first(low.get(n))
+            if v:
+                meta[field] = v
+                break
+    return meta
+
+
+def _audio_tags(p):
+    """Теги файла с кэшем по (mtime, size): не перечитываем неизменившиеся файлы."""
+    try:
+        st = p.stat()
+        hit = _META_CACHE.get(str(p))
+        if hit and hit[0] == st.st_mtime and hit[1] == st.st_size:
+            return hit[2]
+        tags = _read_tags(p)
+        if _embedded_cover(p):                       # есть обложка — отдаём её по /api/cover
+            tags["cover"] = "/api/cover?p=" + urllib.parse.quote(str(p))
+        _META_CACHE[str(p)] = (st.st_mtime, st.st_size, tags)
+        return tags
+    except Exception:
+        return {}
+
+
+def _embedded_cover(p):
+    """Встроенная обложка файла: (mime, bytes) или None. MP3/FLAC — .pictures, MP4 — тег covr."""
+    if MutagenFile is None:
+        return None
+    try:
+        f = MutagenFile(str(p))
+        if f is None:
+            return None
+        pics = list(getattr(f, "pictures", None) or [])     # FLAC/Ogg
+        if not pics:
+            tags = getattr(f, "tags", None) or {}
+            try:
+                items = list(tags.items())
+            except Exception:
+                items = []
+            for k, v in items:
+                kl = str(k).lower()
+                if kl.startswith("apic"):                   # ID3 (MP3): ключ «APIC:…», значение — кадр
+                    pics = [v]
+                    break
+                if kl == "covr":                            # MP4 (m4a)
+                    pics = list(v or [])
+                    break
+        for pic in pics:
+            data = getattr(pic, "data", None) or getattr(pic, "image_data", None)
+            if data:
+                return _image_mime(bytes(data)), bytes(data)
+    except Exception:
+        pass
+    return None
+
+
 def local_tracks():
     out = []
     if MUSIC_DIR.exists():
         for p in sorted(MUSIC_DIR.rglob("*")):
             if p.is_file() and p.suffix.lower() in AUDIO_EXTS:
-                out.append({"path": str(p), "name": p.stem, "artist": "", "type": "local"})
+                meta = _audio_tags(p)
+                out.append({
+                    "path": str(p),
+                    "name": meta.get("title") or p.stem,
+                    "title": meta.get("title") or p.stem,
+                    "artist": meta.get("artist") or "",
+                    "album": meta.get("album") or "",
+                    "duration": meta.get("duration"),
+                    "durText": fmt_dur(meta.get("duration")),
+                    "cover": meta.get("cover") or "",
+                    "type": "local",
+                })
     return out
 
 
@@ -968,6 +1152,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, import_playlist(url) if url else [])
             except Exception as e:
                 self._json(500, {"error": str(e)})
+
         elif u.path == "/api/radio":
             ids = [i for i in (q.get("ids") or [""])[0].split(",") if i]
             try:
@@ -1011,6 +1196,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, load_favorites())
         elif u.path == "/api/settings":
             self._json(200, load_settings())
+        elif u.path == "/api/player":
+            try:
+                st = json.loads(PLAYER_FILE.read_text(encoding="utf-8"))
+                self._json(200, st if isinstance(st, dict) else {})
+            except Exception:
+                self._json(200, {})
         elif u.path == "/api/stats":
             sc_files = [f for f in SC_CACHE_DIR.glob("*") if f.is_file()] if SC_CACHE_DIR.exists() else []
             sc_bytes = sum(f.stat().st_size for f in sc_files)
@@ -1055,6 +1246,25 @@ class Handler(BaseHTTPRequestHandler):
             if not p:
                 return self._json(404, {"error": "нет такого файла"})
             self._serve_audio(p)
+        elif u.path == "/api/cover":
+            p = safe_local_path((q.get("p") or [""])[0])
+            if not p:
+                return self._json(404, {"error": "нет такого файла"})
+            cover = _embedded_cover(p)
+            if not cover:
+                return self._json(404, {"error": "нет обложки"})
+            mime, data = cover
+            self._send(200, data, mime, extra={"Cache-Control": "max-age=86400"})
+        elif u.path == "/api/playlists/export":
+            name = (q.get("name") or [""])[0].strip()
+            pl = next((p for p in load_playlists() if p["name"] == name), None)
+            if not pl:
+                return self._json(404, {"error": "нет такого плейлиста"})
+            body = playlist_to_m3u(pl).encode("utf-8")
+            fname = re.sub(r'[\\/:*?"<>|]', "_", name) + ".m3u"
+            self._send(200, body, "audio/x-mpegurl; charset=utf-8", extra={
+                "Content-Disposition": "attachment; filename*=UTF-8''" + urllib.parse.quote(fname),
+            })
         elif u.path == "/api/cachefile":
             name = os.path.basename((q.get("f") or [""])[0])   # basename — защита от ../
             p = (SC_CACHE_DIR / name).resolve()
@@ -1085,6 +1295,21 @@ class Handler(BaseHTTPRequestHandler):
             pls = [pl for pl in load_playlists() if pl["name"] != data.get("name")]
             save_playlists(pls)
             return self._json(200, pls)
+        elif u.path == "/api/import/m3u":
+            try:
+                self._json(200, parse_m3u(data.get("text") or ""))
+            except Exception as e:
+                self._json(500, {"error": str(e)})
+        elif u.path == "/api/player":
+            # состояние плеера для восстановления: {queue, qi, time, waveMode}
+            if isinstance(data, dict):
+                _save(PLAYER_FILE, {
+                    "queue": data.get("queue") or [],
+                    "qi": int(data.get("qi") or 0),
+                    "time": float(data.get("time") or 0),
+                    "waveMode": bool(data.get("waveMode")),
+                })
+            return self._json(200, {"ok": True})
         elif u.path == "/api/ym/login":
             ym_login_start()
             time.sleep(1.5)
