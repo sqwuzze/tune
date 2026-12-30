@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -1740,9 +1741,16 @@ class Handler(BaseHTTPRequestHandler):
                 remaining -= len(chunk)
 
 
+class Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            return                       # клиент оборвал соединение (обновил страницу, сменил трек) — не ошибка
+        super().handle_error(request, client_address)
+
+
 def main():
     _load_url_cache()
-    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    srv = Server((HOST, PORT), Handler)
     print(f"tune: http://{HOST}:{PORT} (кэш стримов: {len(URL_CACHE)} записей)")
     srv.serve_forever()
 
