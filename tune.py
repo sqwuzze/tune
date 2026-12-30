@@ -25,7 +25,7 @@ try:                       # опционально: метаданные и о�
 except ImportError:
     MutagenFile = None
 
-HOST = "127.0.0.1"
+HOST = os.getenv("TUNE_HOST", "127.0.0.1")   # TUNE_HOST=0.0.0.0 — доступ из локальной сети
 PORT = int(os.getenv("TUNE_PORT", "8787"))
 CONFIG_DIR = Path(os.getenv("TUNE_CONFIG", Path.home() / ".config" / "tune"))
 PLAYLISTS_FILE = CONFIG_DIR / "playlists.json"
@@ -69,7 +69,21 @@ def _save_url_cache():
     except Exception:
         pass
 
-YTDLP = shutil.which("yt-dlp") or str(Path.home() / ".local/bin/yt-dlp")
+def _find_ytdlp():
+    """yt-dlp: рядом со скриптом, из PATH, из bin/Scripts venv или из ~/.local/bin."""
+    found = shutil.which("yt-dlp")
+    if found:
+        return found
+    name = "yt-dlp.exe" if os.name == "nt" else "yt-dlp"
+    bindir = "Scripts" if os.name == "nt" else "bin"
+    here = Path(__file__).resolve().parent
+    for p in (here / name, Path(sys.prefix) / bindir / name, Path.home() / ".local/bin" / name):
+        if p.exists():
+            return str(p)
+    return str(Path.home() / ".local/bin" / name)   # не найден — сообщение ниже
+
+
+YTDLP = _find_ytdlp()
 INDEX_HTML = Path(__file__).parent / "index.html"
 SC_CACHE_DIR = CONFIG_DIR / "cache"
 _YT_SEM = threading.Semaphore(4)          # не даём yt-dlp-процессам душить сеть/cpu
@@ -1748,10 +1762,32 @@ class Server(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+def _local_ip():
+    """IP этой машины в локальной сети (для подсказки при TUNE_HOST=0.0.0.0)."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))        # пакет никуда не уходит, только определяется маршрут
+        return s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
+
+
 def main():
     _load_url_cache()
+    if not Path(YTDLP).exists():
+        print(f"tune: yt-dlp не найден — установите (pip install yt-dlp) или скачайте с "
+              f"https://github.com/yt-dlp/yt-dlp/releases")
     srv = Server((HOST, PORT), Handler)
     print(f"tune: http://{HOST}:{PORT} (кэш стримов: {len(URL_CACHE)} записей)")
+    if HOST in ("0.0.0.0", "::"):
+        ip = _local_ip()
+        if ip:
+            print(f"tune: из локальной сети — http://{ip}:{PORT}")
+        else:
+            print(f"tune: из локальной сети — http://<ip-этой-машины>:{PORT}")
     srv.serve_forever()
 
 
