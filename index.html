@@ -239,14 +239,17 @@ function api(path, opts){ return fetch(path, opts).then(r=>r.json()); }
 function shuffle(a){ for(let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; }
 
 /* ---------- лайки, история, волна ---------- */
-async function loadLikes(){ liked = await api("/api/likes"); likedIds = new Set(liked.map(t=>t.id)); }
+/* ключ лайка с типом трека: числовые id SoundCloud и Яндекса могут совпадать */
+const likeKey = t => (t.type || "") + ":" + t.id;
+async function loadLikes(){ liked = await api("/api/likes"); likedIds = new Set(liked.map(likeKey)); }
 async function loadHistory(){ history = await api("/api/history"); }
 async function toggleLike(t){
   if(!t.id){ status("этот трек нельзя лайкнуть"); return; }
-  const i = liked.findIndex(x=>x.id===t.id);
-  if(i>=0){ liked.splice(i,1); likedIds.delete(t.id); } else { liked.push(t); likedIds.add(t.id); }
+  const k = likeKey(t);
+  const i = liked.findIndex(x=>likeKey(x)===k);
+  if(i>=0){ liked.splice(i,1); likedIds.delete(k); } else { liked.push(t); likedIds.add(k); }
   await api("/api/likes/save", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(liked)});
-  document.querySelectorAll(".tr").forEach(el => { const h = el.querySelector(".heart"); if(h) h.classList.toggle("on", likedIds.has(el.dataset.id)); });
+  document.querySelectorAll(".tr").forEach(el => { const h = el.querySelector(".heart"); if(h) h.classList.toggle("on", likedIds.has(el.dataset.like)); });
 }
 async function startWave(){
   waveMode = true;
@@ -278,7 +281,7 @@ function setWaveInfo(t){
   $("#wave-title").textContent = t.title || "";
   $("#wave-artist").textContent = t.artist || "";
   $("#wave-artist").classList.toggle("lnk", !!t.artist);
-  const on = likedIds.has(t.id);
+  const on = likedIds.has(likeKey(t));
   $("#wave-like").textContent = on ? "♥ в лайках" : "♡ в лайки";
 }
 $("#wave-artist").onclick = () => { const t = queue[qi]; if(t && t.artist) openArtist(firstArtist(t.artist)); };
@@ -335,9 +338,10 @@ function trackLi(t, i, list){
   const li = document.createElement("li");
   const key = t.id || t.url || t.path || (t.title || t.name) + "#" + i;
   li.className = "tr" + (key === currentKey ? " playing" : "");
-  li.dataset.i = i; li.dataset.id = t.id || t.path || ""; li.dataset.key = key;
+  const lk = t.id ? likeKey(t) : "";
+  li.dataset.i = i; li.dataset.id = t.id || t.path || ""; li.dataset.key = key; li.dataset.like = lk;
   const img = t.thumb ? `<img src="${t.thumb}" loading="lazy">` : `<div class="ph">♪</div>`;
-  const heart = `<button class="act heart ${likedIds.has(t.id) ? "on" : ""}" title="В лайки">${likedIds.has(t.id) ? "♥" : "♡"}</button>`;
+  const heart = `<button class="act heart ${likedIds.has(lk) ? "on" : ""}" title="В лайки">${likedIds.has(lk) ? "♥" : "♡"}</button>`;
   li.innerHTML = `${img}<div class="t-info"><div class="t-title"></div><div class="t-artist${t.artist ? " lnk" : ""}"></div></div><span class="t-dur">${t.durText || ""}</span>${heart}<button class="act add" title="В плейлист">+</button>`;
   li.querySelector(".t-title").textContent = t.title || t.name;
   const ae = li.querySelector(".t-artist");

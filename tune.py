@@ -86,23 +86,33 @@ def _save(path, data):
     tmp.replace(path)
 
 
+_SETTINGS_CACHE = None          # настройки в памяти; файл читаем один раз
+
+
 def load_settings():
-    st = dict(DEFAULT_SETTINGS)
-    try:
-        user = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-        if isinstance(user, dict):
-            for k, v in user.items():
-                if k == "wave_platforms" and isinstance(v, dict):
-                    st["wave_platforms"] = {**st["wave_platforms"], **v}
-                else:
-                    st[k] = v
-    except Exception:
-        pass
+    global _SETTINGS_CACHE
+    if _SETTINGS_CACHE is None:
+        st = dict(DEFAULT_SETTINGS)
+        try:
+            user = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+            if isinstance(user, dict):
+                for k, v in user.items():
+                    if k == "wave_platforms" and isinstance(v, dict):
+                        st["wave_platforms"] = {**st["wave_platforms"], **v}
+                    else:
+                        st[k] = v
+        except Exception:
+            pass
+        _SETTINGS_CACHE = st
+    st = dict(_SETTINGS_CACHE)
+    st["wave_platforms"] = dict(_SETTINGS_CACHE["wave_platforms"])   # копии — вызывающий не испортит кэш
     return st
 
 
 def save_settings(st):
+    global _SETTINGS_CACHE
     _save(SETTINGS_FILE, st)
+    _SETTINGS_CACHE = None      # сброс кэша: следующий load_settings перечитает файл
 
 
 # ---------- фильтр версий: slowed / sped up / nightcore и т.п. ----------
@@ -206,7 +216,7 @@ def search_music(query, limit=15, src="yt"):
     key = (src, query)
     hit = SEARCH_CACHE.get(key)
     if hit and now - hit[0] < CACHE_TTL:
-        return hit[1]
+        return filter_versions(hit[1])   # фильтр версий применяем и к кэшу
     prefix = "scsearch" if src == "sc" else "ytsearch"
     res = ytdlp(["--flat-playlist", "-J", f"{prefix}{limit}:{query}"])
     if res.returncode != 0:
