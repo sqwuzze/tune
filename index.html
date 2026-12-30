@@ -6,46 +6,63 @@
 <title>tune</title>
 <style>
   :root{
-    --bg:#0e1116; --panel:#151a21; --panel2:#1b2129; --text:#e8ecf1; --dim:#8b95a3;
-    --accent:#6ea8fe; --accent2:#3ddc97; --line:#232a33; --heart:#ff5d73;
+    --bg:#0d1117; --panel:#141a23; --panel2:#1c2431; --panel3:#243044;
+    --text:#e9edf4; --dim:#8d97a7; --dim2:#5f6a7a;
+    --accent:#6ea8fe; --heart:#ff5d73;
+    --line:#242e3d; --line2:#1e2734;
+    --accent-soft:rgba(110,168,254,.13); --heart-soft:rgba(255,93,115,.13);
   }
   *{box-sizing:border-box; margin:0}
   body{background:var(--bg); color:var(--text); font:14px/1.4 system-ui, "Segoe UI", sans-serif; height:100vh; overflow:hidden}
+  ::selection{background:rgba(110,168,254,.28)}
+  ::-webkit-scrollbar{width:10px; height:10px}
+  ::-webkit-scrollbar-thumb{background:var(--line); border-radius:6px}
+  ::-webkit-scrollbar-thumb:hover{background:var(--dim2)}
+  ::-webkit-scrollbar-track{background:transparent}
   #app{display:grid; grid-template-columns:230px 1fr; grid-template-rows:1fr 76px; height:100vh}
-  aside{background:var(--panel); border-right:1px solid var(--line); padding:16px 12px; display:flex; flex-direction:column; gap:14px; overflow-y:auto}
-  .logo{font-size:22px; font-weight:700; letter-spacing:1px}
-  .logo b{color:var(--accent2)}
-  nav{display:flex; flex-direction:column; gap:4px}
-  nav button{all:unset; cursor:pointer; padding:9px 12px; border-radius:9px; color:var(--dim)}
+  aside{background:var(--panel); border-right:1px solid var(--line); padding:16px 12px 0; display:flex; flex-direction:column; gap:10px; overflow:hidden}
+  .logo{font-size:22px; font-weight:700; letter-spacing:1px; padding:0 12px; flex:none}
+  .logo b{color:var(--accent)}
+  nav{display:flex; flex-direction:column; gap:3px; flex:none}
+  nav button{all:unset; cursor:pointer; padding:9px 12px 9px 16px; border-radius:9px; color:var(--dim); position:relative; transition:background .12s ease, color .12s ease}
   nav button:hover{background:var(--panel2); color:var(--text)}
-  nav button.on{background:var(--panel2); color:var(--accent)}
+  nav button.on{background:var(--accent-soft); color:var(--accent)}
+  nav button.on::before{content:""; position:absolute; left:4px; top:24%; bottom:24%; width:3px; border-radius:2px; background:currentColor}
   #nav-wave{color:var(--heart); font-weight:600}
-  #nav-wave:hover{color:var(--heart)}
-  .pl-head{display:flex; justify-content:space-between; align-items:center; color:var(--dim); font-size:12px; text-transform:uppercase; letter-spacing:.6px; padding:0 12px}
-  .pl-head button{all:unset; cursor:pointer; color:var(--accent); font-size:16px; padding:0 6px}
-  .sep{height:1px; background:var(--line); margin:-6px 2px}
-  .sub-head{color:var(--dim); font-size:11px; letter-spacing:.4px; padding:2px 12px 0; opacity:.6}
+  #nav-wave:hover{color:var(--heart); background:var(--heart-soft)}
+  #nav-wave.on{background:var(--heart-soft)}
+  .nav-sep{height:1px; background:var(--line2); margin:7px 12px}
+  .side-scroll{flex:1 1 0; min-height:0; overflow-y:auto; display:flex; flex-direction:column; border-top:1px solid var(--line2); margin-top:2px; padding:8px 0 14px}
+  .side-sec{padding:6px 0 8px}
+  .side-sec + .side-sec{border-top:1px solid var(--line2); margin-top:4px}
+  .side-h{display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--dim2); font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.09em; padding:2px 12px 7px}
+  .side-h button{all:unset; cursor:pointer; color:var(--accent); font-size:17px; line-height:1; padding:1px 7px; border-radius:7px}
+  .side-h button:hover{background:var(--accent-soft)}
+  .side-sub{display:flex; align-items:center; gap:7px; color:var(--dim2); font-size:10.5px; font-weight:600; letter-spacing:.04em; padding:9px 12px 4px 18px}
+  .side-sub::before{content:""; width:5px; height:5px; border-radius:50%; background:currentColor; opacity:.5; flex:none}
   #playlists{list-style:none; display:flex; flex-direction:column; gap:2px}
   #playlists li{display:flex; align-items:center; gap:6px; padding:8px 12px; border-radius:9px; cursor:pointer; color:var(--dim)}
   #playlists li:hover{background:var(--panel2); color:var(--text)}
   #playlists li .nm{flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
   #playlists li .del{all:unset; cursor:pointer; visibility:hidden; color:var(--dim)}
   #playlists li:hover .del{visibility:visible}
-  #playlists li .del:hover{color:#ff6b6b}
+  #playlists li .del:hover{color:var(--heart)}
   main{display:flex; flex-direction:column; overflow:hidden}
   header{padding:14px 20px; border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:center}
   #q{flex:1; background:var(--panel); border:1px solid var(--line); color:var(--text); padding:10px 14px; border-radius:10px; outline:none; font-size:14px}
   #q:focus{border-color:var(--accent)}
   .src{display:flex; gap:4px; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:3px}
   .src button{all:unset; cursor:pointer; padding:6px 10px; border-radius:7px; font-size:12px; color:var(--dim)}
-  .src button.on{background:var(--panel2); color:var(--accent)}
+  .src button.on{background:var(--accent-soft); color:var(--accent)}
   .vt-row{display:flex; align-items:center; justify-content:space-between; padding:14px 22px 6px}
   #view-title{font-size:18px; font-weight:600}
   #save-list{all:unset; cursor:pointer; color:var(--dim); font-size:13px}
-  #save-list:hover{color:var(--accent2)}
-  .imp{display:flex; gap:6px; padding:0 12px}
-  .imp input{flex:1; min-width:0; background:var(--panel2); border:1px solid var(--line); color:var(--text); border-radius:8px; padding:7px 10px; outline:none; font-size:12px}
-  .imp button{all:unset; cursor:pointer; color:var(--accent); padding:0 8px; font-size:16px}
+  #save-list:hover{color:var(--accent)}
+  .imp{display:flex; gap:6px; padding:2px 12px 0}
+  .imp input{flex:1; min-width:0; background:var(--panel2); border:1px solid var(--line); color:var(--text); border-radius:8px; padding:8px 10px; outline:none; font-size:12px}
+  .imp input:focus{border-color:var(--accent)}
+  .imp button{all:unset; cursor:pointer; color:var(--accent); padding:0 9px; font-size:16px; border-radius:8px}
+  .imp button:hover{background:var(--accent-soft)}
   .ymgo{all:unset; cursor:pointer; background:var(--panel2); color:var(--accent); padding:10px 18px; border-radius:10px}
   .ymgo:hover{background:var(--line)}
   #wave-screen{flex:1; display:none; flex-direction:column; align-items:center; justify-content:center; gap:16px; padding:24px; overflow-y:auto}
@@ -60,24 +77,25 @@
   .set-h{font-weight:600; margin-bottom:12px; color:var(--accent)}
   .set-row{display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px; color:var(--dim); font-size:13px}
   .set-row label{display:flex; align-items:center; gap:5px; cursor:pointer; color:var(--text)}
-  .set-row input[type=checkbox]{accent-color:var(--accent2); width:15px; height:15px}
+  .set-row input[type=checkbox]{accent-color:var(--accent); width:15px; height:15px}
   .set-row select{background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 10px; outline:none}
   .set-note{color:var(--dim); font-size:12px; line-height:1.5}
   .set-btn{all:unset; cursor:pointer; background:var(--panel2); padding:8px 14px; border-radius:9px; color:var(--text); font-size:13px}
   .set-btn:hover{background:var(--line)}
   #rate{font-size:12px; padding:7px 12px; min-width:74px; text-align:center; background:var(--panel2); border-radius:9px; white-space:nowrap}
-  #rate.mod{color:var(--accent2)}
+  #rate.mod{color:var(--accent)}
   #tracks{flex:1; overflow-y:auto; padding:6px 12px 20px; list-style:none}
   .tr{display:flex; align-items:center; gap:12px; padding:8px 10px; border-radius:10px; cursor:pointer}
   .tr:hover{background:var(--panel)}
-  .tr.playing .t-title{color:var(--accent2)}
+  .tr.playing .t-title{color:var(--accent)}
   .tr img, .tr .ph{width:42px; height:42px; border-radius:8px; object-fit:cover; background:var(--panel2); display:flex; align-items:center; justify-content:center; color:var(--dim); flex:none}
   .tr .t-info{flex:1; min-width:0}
   .tr .t-title{overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
   .tr .t-artist{color:var(--dim); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
   .tr .t-dur{color:var(--dim); font-variant-numeric:tabular-nums}
   .tr button.act{all:unset; cursor:pointer; color:var(--dim); padding:4px 8px; border-radius:8px; font-size:15px}
-  .tr button.act:hover{color:var(--accent2); background:var(--panel2)}
+  .tr button.act:hover{color:var(--accent); background:var(--panel2)}
+  .tr button.heart:hover{color:var(--heart)}
   .tr button.heart.on{color:var(--heart)}
   .empty{color:var(--dim); padding:30px; text-align:center}
   footer{grid-column:1/3; background:var(--panel); border-top:1px solid var(--line); display:flex; align-items:center; gap:16px; padding:0 20px}
@@ -88,14 +106,15 @@
   .controls{display:flex; gap:8px; align-items:center}
   .controls button{all:unset; cursor:pointer; font-size:18px; color:var(--dim); padding:6px; display:flex; align-items:center}
   .controls button:hover{color:var(--text)}
-  .controls button.on{color:var(--accent2)}
+  .controls button.on{color:var(--accent)}
   .controls button svg{width:19px; height:19px; display:block; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round}
   #play .ic-pause{display:none}
   #play.playing .ic-play{display:none}
   #play.playing .ic-pause{display:block}
   #repeat{position:relative}
   #repeat.one::after{content:"1"; position:absolute; top:1px; right:-1px; font-size:9px; font-weight:700; color:currentColor}
-  #play{font-size:22px; color:var(--text)}
+  #play{font-size:22px; color:var(--accent); background:var(--accent-soft); width:40px; height:40px; border-radius:50%; flex:none; display:flex; align-items:center; justify-content:center; padding:0; transition:background .12s ease}
+  #play:hover{background:var(--accent); color:var(--bg)}
   .seek{flex:1; display:flex; align-items:center; gap:10px}
   .seek span{color:var(--dim); font-variant-numeric:tabular-nums; font-size:12px; width:38px; text-align:center}
   input[type=range]{-webkit-appearance:none; width:100%; height:4px; border-radius:2px; background:var(--line); outline:none; cursor:pointer}
@@ -136,7 +155,7 @@
   #fav-artists .nm, #fav-albums .nm{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px}
   #fav-artists .del, #fav-albums .del{all:unset; cursor:pointer; visibility:hidden; color:var(--dim)}
   #fav-artists li:hover .del, #fav-albums li:hover .del{visibility:visible}
-  #fav-artists .del:hover, #fav-albums .del:hover{color:#ff6b6b}
+  #fav-artists .del:hover, #fav-albums .del:hover{color:var(--heart)}
   .fav-empty{color:var(--dim); font-size:12px; padding:2px 12px; opacity:.65}
   /* очередь, альбомы, таймер сна */
   .album-h{position:sticky; top:0; z-index:2; background:var(--bg); color:var(--dim); font-size:11px; letter-spacing:.09em; text-transform:uppercase; padding:12px 10px 6px}
@@ -162,8 +181,8 @@
   .qrow .q-t{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px}
   .qrow .q-a{color:var(--dim); font-size:12px; max-width:110px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
   .qp-empty{color:var(--dim); font-size:12px; padding:6px 16px; opacity:.65}
-  .m3u-btn{all:unset; cursor:pointer; text-align:center; background:var(--panel2); color:var(--dim); border-radius:8px; padding:7px 10px; font-size:12px; margin-top:6px}
-  .m3u-btn:hover{color:var(--text)}
+  .m3u-btn{all:unset; display:block; cursor:pointer; text-align:center; background:var(--panel2); color:var(--dim); border-radius:8px; padding:8px 10px; font-size:12px; margin:8px 12px 0}
+  .m3u-btn:hover{color:var(--text); background:var(--panel3)}
   /* этап 3: топ, лирика, новинки, своя волна */
   #lyr-panel{position:fixed; top:0; right:0; bottom:0; width:380px; background:var(--panel); border-left:1px solid var(--line); transform:translateX(105%); transition:transform .22s ease; z-index:49; display:flex; flex-direction:column; padding:14px 0}
   #lyr-panel.open{transform:translateX(0)}
@@ -173,7 +192,7 @@
   #lyr-body .lrc.on{color:var(--accent); background:var(--panel2)}
   #lyr-body .empty{color:var(--dim); opacity:.65; font-size:13px}
   #seed-btn{all:unset; cursor:pointer; color:var(--dim); font-size:13px}
-  #seed-btn:hover{color:var(--accent2)}
+  #seed-btn:hover{color:var(--accent)}
   .seed-bar{position:fixed; left:50%; transform:translateX(-50%); bottom:92px; z-index:60; background:var(--panel2); border:1px solid var(--line); border-radius:12px; padding:8px 14px; display:flex; gap:14px; align-items:center; font-size:13px; box-shadow:0 6px 24px rgba(0,0,0,.45)}
   .seed-bar button{all:unset; cursor:pointer; color:var(--accent); padding:2px 6px}
   .seed-bar button:hover{text-decoration:underline}
@@ -202,32 +221,37 @@
     <div class="logo">t<b>∿</b>ne</div>
     <nav>
       <button id="nav-wave">♥ Моя волна</button>
-      <div class="sep"></div>
+      <div class="nav-sep"></div>
       <button id="nav-local">Моя музыка</button>
       <button id="nav-likes">Лайки</button>
       <button id="nav-history">История</button>
       <button id="nav-top">Топ</button>
       <button id="nav-new">Новинки</button>
-      <div class="sep"></div>
+      <div class="nav-sep"></div>
       <button id="nav-settings">⚙ Настройки</button>
     </nav>
-    <div class="sep"></div>
-    <div class="pl-head">Плейлисты <button id="newpl" title="Новый плейлист">+</button></div>
-    <ul id="playlists"></ul>
-    <div class="sep"></div>
-    <div class="pl-head">Избранное</div>
-    <div class="sub-head">исполнители</div>
-    <ul id="fav-artists"></ul>
-    <div class="sub-head">альбомы</div>
-    <ul id="fav-albums"></ul>
-    <div class="sep"></div>
-    <div class="pl-head">Импорт по ссылке</div>
-    <div class="imp">
-      <input id="imp-url" placeholder="ссылка на плейлист YT / SoundCloud">
-      <button id="imp-go" title="Импортировать">→</button>
+    <div class="side-scroll">
+      <section class="side-sec">
+        <div class="side-h"><span>Плейлисты</span><button id="newpl" title="Новый плейлист">+</button></div>
+        <ul id="playlists"></ul>
+      </section>
+      <section class="side-sec">
+        <div class="side-h"><span>Избранное</span></div>
+        <div class="side-sub">исполнители</div>
+        <ul id="fav-artists"></ul>
+        <div class="side-sub">альбомы</div>
+        <ul id="fav-albums"></ul>
+      </section>
+      <section class="side-sec">
+        <div class="side-h"><span>Импорт</span></div>
+        <div class="imp">
+          <input id="imp-url" placeholder="ссылка на плейлист YT / SoundCloud">
+          <button id="imp-go" title="Импортировать">→</button>
+        </div>
+        <input type="file" id="imp-m3u-file" accept=".m3u,.m3u8" style="display:none">
+        <button id="imp-m3u" class="m3u-btn">…или M3U-файл</button>
+      </section>
     </div>
-    <input type="file" id="imp-m3u-file" accept=".m3u,.m3u8" style="display:none">
-    <button id="imp-m3u" class="m3u-btn">…или M3U-файл</button>
   </aside>
   <main>
     <header>
@@ -392,6 +416,7 @@ function updateMediaSession(){
 
 function status(msg, ms){ const el = $("#status"); el.textContent = msg; el.style.display = msg ? "block" : "none"; if(msg) setTimeout(()=>el.style.display="none", ms || 3500); }
 function fmt(s){ s = Math.max(0, Math.floor(s||0)); return Math.floor(s/60)+":"+String(s%60).padStart(2,"0"); }
+function fillRange(el){ const p = (el.value-el.min)/(el.max-el.min)*100; el.style.background = `linear-gradient(to right, var(--accent) ${p}%, var(--line) ${p}%)`; }
 function api(path, opts){ return fetch(path, opts).then(r=>r.json()); }
 function shuffle(a){ for(let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; }
 
@@ -730,11 +755,12 @@ audio.ontimeupdate = () => {
   $("#cur").textContent = fmt(audio.currentTime);
   $("#dur").textContent = fmt(audio.duration);
   if(audio.duration) $("#seekbar").value = audio.currentTime / audio.duration * 100;
+  fillRange($("#seekbar"));
   if($("#lyr-panel").classList.contains("open")) highlightLrc(false);   // строка текста под текущую позицию
 };
 $("#seekbar").oninput = () => { seeking = true; };
 $("#seekbar").onchange = e => { if(audio.duration) audio.currentTime = e.target.value/100*audio.duration; seeking = false; savePlayer(); };
-$("#vol").oninput = e => { audio.volume = e.target.value/100; };
+$("#vol").oninput = e => { audio.volume = e.target.value/100; fillRange(e.target); };
 $("#vol").onchange = e => saveSettings({volume: e.target.value/100});   // громкость запоминается
 audio.volume = .8;
 
@@ -850,7 +876,7 @@ async function toggleFav(item){
 function setFavBtn(btn, on){
   if(!btn) return;
   btn.textContent = on ? "★ в избранном" : "☆ в избранное";
-  btn.style.color = on ? "var(--accent2)" : "";
+  btn.style.color = on ? "var(--accent)" : "";
 }
 function playList(list, i){
   waveMode = false;
@@ -1024,6 +1050,7 @@ async function renderSettings(){
         </div>
         <div class="set-note">Вход по коду: откроешь страницу Яндекса, введёшь код — аккаунт подключится. Нужен для треков Яндекса, «Новинок» от избранных артистов и синхронизированного текста. Нет аккаунта — зарегистрируйся на странице входа.</div>
       </div>
+      <div class="set-sec">
         <div class="set-h">♥ Моя волна</div>
         <div class="set-row">Площадки:
           <label><input type="checkbox" data-plat="yt" ${p.yt ? "checked" : ""}> YT Music</label>
@@ -1433,6 +1460,7 @@ api("/api/settings").then(st => {
   const v = typeof st.volume === "number" ? Math.min(1, Math.max(0, st.volume)) : 0.8;
   audio.volume = v;                  // громкость — единственное, что запоминается
   $("#vol").value = Math.round(v * 100);
+  fillRange($("#vol"));
 });
 setView("search");
 </script>
