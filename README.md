@@ -95,15 +95,15 @@ python3 -m venv .venv
 
 ### Этап 1. Плеер: базовый UX
 
-- [ ] Шафл и повтор: кнопки в футере; шафл — Fisher–Yates по очереди с сохранением исходного
+- [x] Шафл и повтор: кнопки в футере; шафл — Fisher–Yates по очереди с сохранением исходного
       порядка, повтор — off / один трек / вся очередь; правки `next()` и `audio.onended`.
-- [ ] Горячие клавиши (игнорировать при фокусе в input/textarea):
+- [x] Горячие клавиши (игнорировать при фокусе в input/textarea):
       Space — плей/пауза, ←/→ — трек назад/вперёд, Shift+←/→ — перемотка ±10 c,
       L — лайк, M — mute, S — шафл, R — повтор.
-- [ ] Media Session API: `navigator.mediaSession.metadata` (title, artist, artwork из обложки)
+- [x] Media Session API: `navigator.mediaSession.metadata` (title, artist, artwork из обложки)
       и обработчики play/pause/previoustrack/nexttrack/seekto — управление с клавиш наушников
       и из уведомления Linux (MPRIS).
-- [ ] «Радио от трека»: кнопка ▶ рядом с ♥/+ в `trackLi` → `/api/wave/more` (бэкенд `wave_more`
+- [x] «Радио от трека»: кнопка ∿ рядом с ♥/+ в `trackLi` → `/api/wave/more` (бэкенд `wave_more`
       уже есть) → играть полученный список.
 
 ### Этап 2. Библиотека и состояние
