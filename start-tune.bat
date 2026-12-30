@@ -36,6 +36,12 @@ echo and tick "Add python.exe to PATH", then run start-tune.bat again.
 goto end_err
 
 :python_ok
+rem --- make sure the found Python actually works (Store stub fails here) ---
+%PYEXE% --version >nul 2>nul
+if errorlevel 1 goto broken_python
+echo tune: using Python:
+%PYEXE% --version
+
 rem --- 2) virtual environment ---
 if not exist "%VPY%" (
   echo tune: creating virtual environment .venv ...
@@ -48,6 +54,8 @@ if errorlevel 1 (
 )
 if not exist "%VPY%" (
   echo tune: failed to create .venv
+  echo tune: Python used: %PYEXE%
+  %PYEXE% --version 2>nul
   goto end_err
 )
 
@@ -82,6 +90,15 @@ echo tune: start-tune.bat must be inside the repository folder,
 echo next to tune.py and requirements.txt.
 echo On the repository page press the green Code button and
 echo "Download ZIP", unzip it, then run start-tune.bat from there.
+goto end_err
+
+:broken_python
+echo.
+echo tune: the Python found does not actually work - this is most likely
+echo the Microsoft Store stub, not a real Python.
+echo Install a real Python 3.10+ from https://www.python.org/downloads/
+echo and tick "Add python.exe to PATH" in the installer,
+echo then run start-tune.bat again.
 goto end_err
 
 :end_err
