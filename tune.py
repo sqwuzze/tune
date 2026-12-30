@@ -25,6 +25,8 @@ try:                       # опционально: метаданные и о�
 except ImportError:
     MutagenFile = None
 
+__version__ = "1.0.0"
+
 HOST = os.getenv("TUNE_HOST", "127.0.0.1")   # TUNE_HOST=0.0.0.0 — доступ из локальной сети
 PORT = int(os.getenv("TUNE_PORT", "8787"))
 CONFIG_DIR = Path(os.getenv("TUNE_CONFIG", Path.home() / ".config" / "tune"))
@@ -1781,7 +1783,7 @@ def main():
         print(f"tune: yt-dlp не найден — установите (pip install yt-dlp) или скачайте с "
               f"https://github.com/yt-dlp/yt-dlp/releases")
     srv = Server((HOST, PORT), Handler)
-    print(f"tune: http://{HOST}:{PORT} (кэш стримов: {len(URL_CACHE)} записей)")
+    print(f"tune {__version__}: http://{HOST}:{PORT} (кэш стримов: {len(URL_CACHE)} записей)")
     if HOST in ("0.0.0.0", "::"):
         ip = _local_ip()
         if ip:
