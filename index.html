@@ -784,23 +784,27 @@ async function doSearch(v){
   }catch{ $("#tracks").innerHTML = `<li class="empty">ошибка поиска</li>`; }
 }
 function showYmLogin(){
-  $("#tracks").innerHTML = `<li class="empty"><div id="ymbox">Яндекс Музыка требует входа по коду.<br><br><button id="ymgo" class="ymgo">войти через код Яндекса</button></div></li>`;
-  $("#ymgo").onclick = async () => { pollYm(await api("/api/ym/login", {method:"POST"})); };
+  $("#tracks").innerHTML = `<li class="empty"><div id="ymbox">Яндекс Музыка требует входа.<br><br><button id="ymgo" class="ymgo">войти через Яндекс</button></div></li>`;
+  $("#ymgo").onclick = () => ymLoginBox($("#ymbox"), () => doSearch($("#q").value.trim()));
 }
-async function pollYm(st){
-  const box = $("#ymbox");
-  if(!box) return;
+/* вход через Яндекс: device flow — ссылка + код, опрос статуса; el — контейнер для отрисовки */
+function ymLoginBox(el, onDone){
+  api("/api/ym/login", {method:"POST"}).then(st => pollYmBox(el, st, onDone))
+    .catch(() => { el.innerHTML = `не удалось начать вход`; });
+}
+function pollYmBox(el, st, onDone){
+  if(!el || !el.isConnected) return;
   if(st.state === "pending"){
-    box.innerHTML = `открой <a href="${st.url}" target="_blank" style="color:var(--accent)">${st.url}</a><br>и введи код: <b style="font-size:22px;letter-spacing:2px">${st.user_code}</b><br><br><i>жду подтверждения…</i>`;
+    el.innerHTML = `открой <a href="${st.url}" target="_blank" style="color:var(--accent)">${st.url}</a> и введи код: <b style="font-size:22px;letter-spacing:2px">${st.user_code}</b><br><br><i>жду подтверждения… (нет аккаунта Яндекса? зарегистрируйся на этой странице)</i>`;
     setTimeout(async () => {
       const s = await api("/api/ym/status");
-      if(s.authed) return doSearch($("#q").value.trim());
-      pollYm(s.login || {state:"pending"});
+      if(s.authed) return onDone && onDone(s);
+      pollYmBox(el, s.login || {state:"pending"}, onDone);
     }, 3000);
   } else if(st.state === "ok"){
-    doSearch($("#q").value.trim());
+    onDone && onDone();
   } else {
-    box.innerHTML = `вход не удался: ${st.err || "таймаут"}`;
+    el.innerHTML = `вход не удался: ${st.err || "таймаут"}`;
   }
 }
 /* ---------- избранное: исполнители и альбомы ---------- */
@@ -1004,12 +1008,22 @@ async function saveSettings(patch){
 }
 async function renderSettings(){
   setViewTitle("Настройки");
-  const [st, stats] = await Promise.all([api("/api/settings"), api("/api/stats")]);
+  const [st, stats, yms] = await Promise.all([api("/api/settings"), api("/api/stats"), api("/api/ym/status").catch(() => ({authed:false}))]);
   settings = st;
   const p = st.wave_platforms;
+  const acc = yms.account || {};
+  const who = yms.authed ? (acc.name || acc.login || "пользователь Яндекс") : "";
   $("#tracks").innerHTML = `
     <div class="set">
       <div class="set-sec">
+        <div class="set-h">Яндекс Музыка</div>
+        <div id="ym-sec" class="set-row">
+          ${yms.authed
+            ? `<span>♥ вошли как <b>${esc(who)}</b></span><button id="ym-out" class="set-btn">выйти</button>`
+            : `<button id="ym-in" class="set-btn">войти через Яндекс</button>`}
+        </div>
+        <div class="set-note">Вход по коду: откроешь страницу Яндекса, введёшь код — аккаунт подключится. Нужен для треков Яндекса, «Новинок» от избранных артистов и синхронизированного текста. Нет аккаунта — зарегистрируйся на странице входа.</div>
+      </div>
         <div class="set-h">♥ Моя волна</div>
         <div class="set-row">Площадки:
           <label><input type="checkbox" data-plat="yt" ${p.yt ? "checked" : ""}> YT Music</label>
@@ -1046,6 +1060,18 @@ async function renderSettings(){
   });
   $("#set-versions").onchange = e => saveSettings({versions: e.target.value});
   $("#set-pitch").onchange = e => saveSettings({pitch: e.target.checked}).then(applyRate);
+  const ymIn = $("#ym-in");
+  if(ymIn) ymIn.onclick = () => ymLoginBox($("#ym-sec"), () => {
+    status("вход в Яндекс Музыку выполнен");
+    renderSettings();
+  });
+  const ymOut = $("#ym-out");
+  if(ymOut) ymOut.onclick = async () => {
+    if(!confirm("Выйти из аккаунта Яндекса? Треки Яндекса и новинки перестанут работать.")) return;
+    await api("/api/ym/logout", {method:"POST"});
+    status("вышли из Яндекс Музыки");
+    renderSettings();
+  };
   $("#clr-hist").onclick = async () => {
     if(!confirm("Очистить историю прослушивания?")) return;
     await api("/api/clear/history", {method:"POST"});
@@ -1295,7 +1321,9 @@ async function renderNew(){
   let rel = [];
   try{ rel = await api("/api/new_releases?months=6"); }catch{}
   if(!Array.isArray(rel) || !rel.length){
-    ul.innerHTML = `<li class="empty">пока пусто: нужен вход в Яндекс Музыку и пара ★ артистов в избранном</li>`;
+    ul.innerHTML = `<li class="empty">пока пусто: нужен вход в Яндекс Музыку и пара ★ артистов в избранном<br><br><button id="go-ym" class="ymgo">подключить Яндекс в настройках</button></li>`;
+    const b = $("#go-ym");
+    if(b) b.onclick = () => setView("settings");
     return;
   }
   ul.innerHTML = "";

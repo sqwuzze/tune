@@ -362,7 +362,34 @@ def ym_client():
     return _ym["client"]
 
 
+def ym_account():
+    """Кто вошёл: данные аккаунта из ym_token.json (могли подтянуться при входе)."""
+    try:
+        if YM_TOKEN_FILE.exists():
+            d = json.loads(YM_TOKEN_FILE.read_text(encoding="utf-8"))
+            if isinstance(d.get("account"), dict):
+                return d["account"] or None
+    except Exception:
+        pass
+    return None
+
+
+def _ym_fetch_account(token):
+    """login.yandex.ru/info по OAuth-токену: логин и отображаемое имя. Без сети — None."""
+    try:
+        req = urllib.request.Request(
+            "https://login.yandex.ru/info?format=json&fields=login,display_name",
+            headers={"Authorization": "OAuth " + token, "User-Agent": _UA})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            info = json.loads(r.read().decode("utf-8", "replace"))
+        return {"login": info.get("login") or "", "name": info.get("display_name") or ""}
+    except Exception:
+        return None
+
+
 def ym_login_start():
+    if isinstance(_ym["login"], dict) and _ym["login"].get("state") == "pending":
+        return                                   # вход уже идёт — второй поток не плодим
     from yandex_music import Client
 
     c = Client()
@@ -374,13 +401,25 @@ def ym_login_start():
         try:
             tok = c.device_auth(on_code, timeout=300)
             token = c.token or getattr(tok, "access_token", None)
-            YM_TOKEN_FILE.write_text(json.dumps({"token": token}), encoding="utf-8")
+            account = _ym_fetch_account(token)
+            YM_TOKEN_FILE.write_text(
+                json.dumps({"token": token, "account": account}), encoding="utf-8")
             _ym["client"] = c
             _ym["login"] = {"state": "ok"}
         except Exception as e:  # noqa: BLE001
             _ym["login"] = {"state": "error", "err": str(e)}
 
     threading.Thread(target=run, daemon=True).start()
+
+
+def ym_logout():
+    """Выйти из Яндекса: стереть токен и сбросить клиент."""
+    try:
+        YM_TOKEN_FILE.unlink(missing_ok=True)
+    except Exception:
+        pass
+    _ym["client"] = None
+    _ym["login"] = None
 
 
 def _ym_track(t):
@@ -1389,7 +1428,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._json(500, {"error": str(e)})
         elif u.path == "/api/ym/status":
-            self._json(200, {"authed": bool(ym_client().token), "login": _ym["login"]})
+            self._json(200, {"authed": bool(ym_client().token),
+                             "login": _ym["login"], "account": ym_account()})
         elif u.path == "/api/ym/stream":
             self._ym_stream((q.get("id") or [""])[0])
         elif u.path == "/api/import":
@@ -1590,6 +1630,9 @@ class Handler(BaseHTTPRequestHandler):
             ym_login_start()
             time.sleep(1.5)
             return self._json(200, _ym["login"] or {"state": "pending"})
+        elif u.path == "/api/ym/logout":
+            ym_logout()
+            return self._json(200, {"authed": False, "account": None})
         elif u.path == "/api/likes/save":
             tracks = data.get("tracks") if isinstance(data, dict) else data
             save_likes(tracks or [])

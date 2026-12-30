@@ -5,6 +5,7 @@
 """
 import os
 import sys
+import json
 import tempfile
 import threading
 import urllib.error
@@ -175,3 +176,21 @@ def test_lyrics_cache_no_network(monkeypatch):
 
 def test_new_releases_without_token():
     assert tune.new_releases() == []                    # без входа в Яндекс — пустой список
+
+
+# ---------- Яндекс: вход/выход ----------
+
+def test_ym_logout(server):
+    tune.YM_TOKEN_FILE.write_text(json.dumps({"token": "fake", "account": {"login": "u"}}))
+    tune._ym["client"] = object()                       # «закэшенный» клиент
+    r = json.loads(urllib.request.urlopen(
+        urllib.request.Request(server + "/api/ym/logout", method="POST"), timeout=5).read())
+    assert r == {"authed": False, "account": None}
+    assert not tune.YM_TOKEN_FILE.exists()              # токен стёрт
+    assert tune._ym["client"] is None                   # клиент сброшен
+
+
+def test_ym_account_from_token_file():
+    tune.YM_TOKEN_FILE.write_text(json.dumps({"token": "t", "account": {"login": "user1", "name": "User"}}))
+    assert tune.ym_account() == {"login": "user1", "name": "User"}
+    tune.YM_TOKEN_FILE.unlink()
