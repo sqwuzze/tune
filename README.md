@@ -12,7 +12,11 @@
 
 Данные (лайки, плейлисты, история, кэш) лежат в `~/.config/tune` обычными JSON-файлами.
 
+![tune — скриншот](screenshot.png)
+
 ## Возможности
+
+Подробное описание каждой функции и эндпоинтов API — в [FEATURES.md](FEATURES.md).
 
 - ♥ **Моя волна** — бесконечное радио, накрученное из лайкнутых треков:
   радио YouTube по мотивам + похожие треки SoundCloud + похожие Яндекс Музыки,
@@ -50,7 +54,7 @@
 ## Установка и запуск
 
 ```sh
-git clone <url> && cd tune
+git clone https://github.com/sqwuzze/tune.git && cd tune
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt   # опционально: yandex-music, mutagen
 .venv/bin/python tune.py
