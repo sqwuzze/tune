@@ -59,6 +59,12 @@ echo Ставлю опциональные пакеты (yandex-music, mutagen).
 "%VPY%" -m pip install --disable-pip-version-check -q -r requirements.txt
 
 :run
+rem --- ярлык tune в меню Пуск и на рабочем столе (создаётся один раз) ---
+if not exist "%APPDATA%\Microsoft\Windows\Start Menu\Programs\tune.lnk" powershell -NoProfile -Command "$ws=New-Object -ComObject WScript.Shell; $targets=@((Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\tune.lnk'), ([Environment]::GetFolderPath('Desktop')+'\tune.lnk')); foreach($t in $targets){ if(-not (Test-Path $t)){ $sc=$ws.CreateShortcut($t); $sc.TargetPath='%~dp0start-tune.bat'; $sc.WorkingDirectory='%~dp0'; $sc.Description='tune - локальный музыкальный плеер'; $sc.Save() } }"
+
+rem --- браузер через пару секунд (серверу надо время подняться) ---
+start "tune-browser" /min cmd /c "timeout /t 2 /nobreak >nul & start http://127.0.0.1:8787"
+
 echo tune: открывай http://127.0.0.1:8787
 "%VPY%" tune.py
 
