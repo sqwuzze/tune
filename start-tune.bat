@@ -1,23 +1,60 @@
 @echo off
-rem tune — запуск плеера на Windows: ищет Python и запускает tune.py из папки скрипта
 chcp 65001 >nul
 cd /d "%~dp0"
+setlocal
 
-where py >nul 2>nul
-if not errorlevel 1 (
-    py tune.py
-    goto end
+set "VPY=.venv\Scripts\python.exe"
+set "VYTDLP=.venv\Scripts\yt-dlp.exe"
+
+if exist "%VPY%" if exist "%VYTDLP%" goto run
+
+echo tune: первый запуск — автоматическая установка
+
+rem --- 1) Python: py / python / стандартная папка установки / winget ---
+set "PYEXE="
+where py >nul 2>nul && set "PYEXE=py"
+if not defined PYEXE where python >nul 2>nul && set "PYEXE=python"
+if not defined PYEXE for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do if exist "%%D\python.exe" set "PYEXE=%%D\python.exe"
+
+if not defined PYEXE (
+  echo Python 3.10+ не найден. Пробую установить через winget...
+  winget install -e --id Python.Python.3.12 --silent --accept-package-agreements --accept-source-agreements
+  where py >nul 2>nul && set "PYEXE=py"
+  if not defined PYEXE for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do if exist "%%D\python.exe" set "PYEXE=%%D\python.exe"
 )
 
-where python >nul 2>nul
-if not errorlevel 1 (
-    python tune.py
-    goto end
+if not defined PYEXE (
+  echo.
+  echo Не удалось установить Python автоматически. Установите Python 3.10+ вручную:
+  echo   https://www.python.org/downloads/
+  echo с галочкой "Add python.exe to PATH", затем запустите start-tune.bat ещё раз.
+  pause
+  exit /b 1
 )
 
-echo Python не найден.
-echo Установите Python 3.10+ с https://www.python.org/downloads/
-echo и при установке отметьте галочку "Add python.exe to PATH".
+rem --- 2) виртуальное окружение ---
+if not exist "%VPY%" (
+  echo Создаю виртуальное окружение .venv...
+  %PYEXE% -m venv .venv
+)
+if not exist "%VPY%" (
+  echo Не удалось создать окружение .venv
+  pause
+  exit /b 1
+)
 
-:end
+rem --- 3) yt-dlp в venv (tune.py найдёт его через sys.prefix) ---
+if not exist "%VYTDLP%" (
+  echo Ставлю yt-dlp...
+  "%VPY%" -m pip install --disable-pip-version-check -q yt-dlp
+)
+
+rem --- 4) опциональные пакеты (яндекс-музыка, метаданные) ---
+echo Ставлю опциональные пакеты (yandex-music, mutagen)...
+"%VPY%" -m pip install --disable-pip-version-check -q -r requirements.txt
+
+:run
+echo tune: открывай http://127.0.0.1:8787
+"%VPY%" tune.py
+
 pause

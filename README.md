@@ -27,13 +27,13 @@ python3 -m venv .venv
 
 ### Windows
 
-1. Установите Python 3.10+ с [python.org](https://www.python.org/downloads/)
-   (обязательно галочка «Add python.exe to PATH»).
-2. [`yt-dlp`](https://github.com/yt-dlp/yt-dlp/releases) — скачайте `yt-dlp.exe`
-   и положите рядом с `tune.py` (или в любую папку из `PATH`).
-3. Запустите двойным кликом по `start-tune.bat` (или в терминале из папки проекта:
-   `py -m pip install -r requirements.txt` — опционально, и `py tune.py`).
-4. Откройте <http://127.0.0.1:8787>.
+1. Двойной клик по `start-tune.bat` — всё установится и запустится автоматически.
+   При первом запуске скрипт создаёт виртуальное окружение `.venv` и ставит в него
+   `yt-dlp`, `yandex-music`, `mutagen`. Если Python 3.10+ не найден, скрипт сначала
+   пробует поставить его через `winget`; если не вышло — попросит установить
+   Python с [python.org](https://www.python.org/downloads/) (галочка
+   «Add python.exe to PATH») и запустить bat ещё раз.
+2. Откройте <http://127.0.0.1:8787>.
 
 Данные плеера (лайки, плейлисты, кэш) хранятся в `%USERPROFILE%\.config\tune`,
 локальная музыка — в `%USERPROFILE%\Music`.
