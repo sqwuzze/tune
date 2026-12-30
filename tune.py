@@ -158,7 +158,14 @@ def load_likes():
 
 
 def save_likes(data):
-    _save(LIKES_FILE, data)
+    """Сохранение лайков; новым проставляем likedAt — по нему волна берёт свежие seed-треки."""
+    out = []
+    for t in data if isinstance(data, list) else []:
+        if isinstance(t, dict) and not t.get("likedAt"):
+            t = dict(t)
+            t["likedAt"] = time.time()
+        out.append(t)
+    _save(LIKES_FILE, out)
 
 
 HISTORY_FILE = CONFIG_DIR / "history.json"
@@ -189,7 +196,86 @@ def add_history(tracks):
         front.append(t2)
     hist = (front + hist)[:HISTORY_MAX]
     _save(HISTORY_FILE, hist)
+    bump_plays(tracks)
     return hist
+
+
+# ---------- статистика прослушивания ----------
+PLAYS_FILE = CONFIG_DIR / "plays.json"
+PLAYS_TS_MAX = 40                      # сколько последних меток времени храним на трек
+
+
+def load_plays():
+    d = _load(PLAYS_FILE)
+    return d if isinstance(d, dict) else {}
+
+
+def play_key(t):
+    """Ключ трека для статистики: тот же принцип, что и likedIds на фронте."""
+    if t.get("id"):
+        return f"{t.get('type') or ''}:{t['id']}"
+    return t.get("path") or t.get("title") or t.get("name") or ""
+
+
+def bump_plays(tracks):
+    """Счётчики прослушиваний: plays.json, инкремент при каждом добавлении в историю."""
+    if isinstance(tracks, dict):
+        tracks = [tracks]
+    tracks = [t for t in tracks if isinstance(t, dict)]
+    if not tracks:
+        return
+    try:
+        plays = load_plays()
+        now = time.time()
+        for t in tracks:
+            k = play_key(t)
+            if not k:
+                continue
+            p = plays.get(k) if isinstance(plays.get(k), dict) else {}
+            ts = [x for x in (p.get("ts") or []) if isinstance(x, (int, float))]
+            ts.append(now)
+            plays[k] = {
+                "n": int(p.get("n") or 0) + 1,
+                "ts": ts[-PLAYS_TS_MAX:],
+                "title": t.get("title") or t.get("name") or "",
+                "artist": t.get("artist") or "",
+                "type": t.get("type") or "",
+                "id": t.get("id") or "",
+                "path": t.get("path") or "",
+                "url": t.get("url") or "",
+                "thumb": t.get("thumb") or "",
+                "lastAt": now,
+            }
+        _save(PLAYS_FILE, plays)
+    except Exception:
+        pass
+
+
+def top_plays(period="all", limit=10):
+    """Топ треков и артистов: period=week — только прослушивания за последние 7 дней."""
+    plays = load_plays()
+    cutoff = time.time() - 7 * 86400 if period == "week" else 0
+    rows = []
+    for k, p in plays.items():
+        if not isinstance(p, dict):
+            continue
+        ts = [x for x in (p.get("ts") or []) if isinstance(x, (int, float)) and x >= cutoff]
+        n = len(ts) if period == "week" else int(p.get("n") or 0)
+        if n > 0:
+            rows.append({"key": k, "n": n, "title": p.get("title") or "",
+                         "artist": p.get("artist") or "", "type": p.get("type") or "",
+                         "id": p.get("id") or "", "path": p.get("path") or "",
+                         "url": p.get("url") or "", "thumb": p.get("thumb") or ""})
+    rows.sort(key=lambda r: -r["n"])
+    artists = {}
+    for r in rows:
+        a = _ns((r.get("artist") or "").split(",")[0])
+        if not a:
+            continue
+        e = artists.setdefault(a, {"artist": r.get("artist") or "", "n": 0})
+        e["n"] += r["n"]
+    artist_rows = sorted(artists.values(), key=lambda r: -r["n"])[:limit]
+    return {"tracks": rows[:limit], "artists": artist_rows}
 
 
 def fmt_dur(sec):
@@ -418,14 +504,27 @@ def ym_similar(track_id, limit=12):
 _YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 
-def build_wave(cap=50):
-    """Волна из лайков по всем доступным площадкам: YT-радио + SC related + Яндекс similar."""
+def _seed_ids(likes, type_, rx=None, limit=3):
+    """ID seed-треков заданной площадки; свежие лайки (большой likedAt) в приоритете."""
+    rows = [t for t in likes if isinstance(t, dict) and t.get("type") == type_ and t.get("id")]
+    if rx:
+        rows = [t for t in rows if rx.match(str(t.get("id") or ""))]
+    rows.sort(key=lambda t: -(t.get("likedAt") or 0))
+    return [str(t["id"]) for t in rows[:limit]]
+
+
+def build_wave(cap=50, seeds=None):
+    """Волна из лайков по всем доступным площадкам: YT-радио + SC related + Яндекс similar.
+
+    seeds — список конкретных треков для сборки волны (ручной выбор); если задан,
+    берём только его, иначе — лайки, отсортированные по свежести (likedAt).
+    """
     st = load_settings()
     plats = st.get("wave_platforms", DEFAULT_SETTINGS["wave_platforms"])
-    likes = load_likes()
-    yt_ids = [t["id"] for t in likes if t.get("type") == "yt" and _YT_ID_RE.match(t.get("id") or "")][:3]
-    sc_ids = [t["id"] for t in likes if t.get("type") == "sc" and t.get("id")][:3]
-    ym_ids = [t["id"] for t in likes if t.get("type") == "ym" and t.get("id")][:3]
+    likes = seeds if isinstance(seeds, list) and seeds else load_likes()
+    yt_ids = _seed_ids(likes, "yt", _YT_ID_RE)
+    sc_ids = _seed_ids(likes, "sc")
+    ym_ids = _seed_ids(likes, "ym")
     results = []
     with ThreadPoolExecutor(max_workers=6) as ex:
         futs = []
@@ -446,7 +545,21 @@ def build_wave(cap=50):
     import random
     out = dedupe_wave(results)
     random.shuffle(out)
+    out = _spread_artists(out, per_artist=2)
     return filter_versions(out)[:cap]
+
+
+def _spread_artists(tracks, per_artist=2):
+    """Разбавление волны: не больше per_artist треков одного артиста подряд/всего."""
+    counts, out = {}, []
+    for t in tracks:
+        a = _ns(str(t.get("artist") or "").split(",")[0])
+        if a and counts.get(a, 0) >= per_artist:
+            continue
+        if a:
+            counts[a] = counts.get(a, 0) + 1
+        out.append(t)
+    return out
 
 
 _WAVE_NOISE = {"official", "video", "music", "audio", "track", "version", "hd", "hq", "lyric",
@@ -507,6 +620,80 @@ def wave_more(track_id, type_="yt", cap=25):
     except Exception:
         res = []
     return filter_versions(dedupe_wave(res))[:cap]
+
+
+# ---------- лирика ----------
+LYRICS_FILE = CONFIG_DIR / "lyrics.json"
+_LYRICS_STORE: dict = {}
+_lyrics_loaded = False
+
+
+def _lyrics_store():
+    global _lyrics_loaded, _LYRICS_STORE
+    if not _lyrics_loaded:
+        d = _load(LYRICS_FILE)
+        _LYRICS_STORE = d if isinstance(d, dict) else {}
+        _lyrics_loaded = True
+    return _LYRICS_STORE
+
+
+def _lrclib(title, artist, duration):
+    """Лирика с lrclib.net: сначала синхронизированный текст, иначе обычный."""
+    params = urllib.parse.urlencode({
+        "track_name": title, "artist_name": artist, "duration": int(duration or 0),
+    })
+    req = urllib.request.Request("https://lrclib.net/api/get?" + params, headers={"User-Agent": _UA})
+    with urllib.request.urlopen(req, timeout=8) as r:
+        d = json.loads(r.read().decode("utf-8"))
+    synced = str(d.get("syncedLyrics") or "")
+    plain = str(d.get("plainLyrics") or "")
+    if synced:
+        return {"synced": synced, "plain": ""}
+    if plain:
+        return {"synced": "", "plain": plain}
+    return None
+
+
+def get_lyrics(track):
+    """Текст трека: Яндекс Музыка (нужен токен) → lrclib.net. Кэш в lyrics.json,
+    включая «не найдено», чтобы не долбить lrclib лишний раз."""
+    if not isinstance(track, dict):
+        return None
+    ttype = str(track.get("type") or "")
+    tid = str(track.get("id") or "")
+    title = str(track.get("title") or track.get("name") or "")
+    if not tid and not title:
+        return None
+    key = f"{ttype}:{tid}" if tid else f"local:{title}"
+    store = _lyrics_store()
+    if key in store:
+        return store[key] or None
+    res = None
+    try:
+        if ttype == "ym" and tid:
+            c = ym_client()
+            if c.token:
+                for fmt in ("LRC", "TEXT"):
+                    try:
+                        tl = c.tracks_lyrics(tid, format_=fmt)
+                        if tl is not None and getattr(tl, "download_url", None):
+                            text = tl.fetch_lyrics()
+                            if text and text.strip():
+                                res = {"synced": text if fmt == "LRC" else "",
+                                       "plain": "" if fmt == "LRC" else text}
+                                break
+                    except Exception:
+                        continue
+        if res is None:
+            res = _lrclib(title, str(track.get("artist") or ""), track.get("duration"))
+    except Exception:
+        res = None
+    store[key] = res
+    try:
+        _save(LYRICS_FILE, store)
+    except Exception:
+        pass
+    return res
 
 
 # ---------- исполнители, альбомы, избранное ----------
@@ -595,6 +782,65 @@ def ym_find_artist(name, ym_id=None):
         if s > bs:
             best, bs = x, s
     return best if bs >= _MATCH_MIN else None
+
+
+def new_releases(months=6, cap=20):
+    """Новинки от избранных артистов: direct-альбомы Яндекса, свежие сверху.
+
+    months — за сколько месяцев отбирать; артисты ищутся по ym:id из избранного
+    или по имени. Без токена Яндекса — пустой список.
+    """
+    c = ym_client()
+    if not c.token:
+        return []
+    favs = [f for f in load_favorites() if f.get("kind") == "artist"][:10]
+    if not favs:
+        return []
+    try:
+        months = max(1, int(months))
+    except (TypeError, ValueError):
+        months = 6
+    cutoff = time.time() - months * 30 * 86400
+    out, seen = [], set()
+    for f in favs:
+        key = str(f.get("key") or "")
+        ym_id = key[3:] if key.startswith("ym:") else None
+        a = _try(lambda f=f, ym_id=ym_id: ym_find_artist(f.get("name") or "", ym_id))
+        if not a:
+            continue
+        page = _try(lambda aid=getattr(a, "id", None): c.artists_direct_albums(aid, page_size=24, sort_by="year") if aid else None)
+        for al in (getattr(page, "albums", None) or []):
+            aid = str(getattr(al, "id", "") or "")
+            if not aid or aid in seen:
+                continue
+            seen.add(aid)
+            rd = str(getattr(al, "release_date", "") or "")
+            m = re.match(r"^(\d{4})-(\d{2})", rd)
+            year = int(getattr(al, "year", 0) or 0) or (int(m.group(1)) if m else 0)
+            if m:
+                ts = time.mktime(time.strptime(rd[:7] + "-01", "%Y-%m-%d"))
+            elif year:
+                ts = time.mktime(time.strptime(f"{year}-07-01", "%Y-%m-%d"))
+            else:
+                ts = 0
+            if ts and ts < cutoff:
+                continue
+            cover = ""
+            try:
+                cover = al.get_cover_url("100x100") or ""
+            except Exception:
+                cover = getattr(al, "cover_uri", None) or ""
+            out.append({
+                "id": aid,
+                "title": str(getattr(al, "title", "") or ""),
+                "artist": str(f.get("name") or ""),
+                "year": year,
+                "ts": ts,
+                "cover": cover,
+                "type": "ym",
+            })
+    out.sort(key=lambda x: -x["ts"])
+    return out[:cap]
 
 
 def _yt_flat(query, limit=25):
@@ -1171,6 +1417,29 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, wave_more(tid, ttype))
             except Exception as e:
                 self._json(500, {"error": str(e)})
+        elif u.path == "/api/top":
+            period = (q.get("period") or ["all"])[0]
+            try:
+                self._json(200, top_plays("week" if period == "week" else "all"))
+            except Exception as e:
+                self._json(500, {"error": str(e)})
+        elif u.path == "/api/lyrics":
+            try:
+                res = get_lyrics({
+                    "id": (q.get("id") or [""])[0],
+                    "type": (q.get("type") or [""])[0],
+                    "title": (q.get("title") or [""])[0],
+                    "artist": (q.get("artist") or [""])[0],
+                    "duration": (q.get("dur") or ["0"])[0],
+                })
+                self._json(200, res or {})
+            except Exception as e:
+                self._json(500, {"error": str(e)})
+        elif u.path == "/api/new_releases":
+            try:
+                self._json(200, new_releases((q.get("months") or ["6"])[0]))
+            except Exception as e:
+                self._json(500, {"error": str(e)})
         elif u.path == "/api/artist":
             name = (q.get("name") or [""])[0].strip()
             ym_id = (q.get("id") or [""])[0].strip()
@@ -1298,6 +1567,13 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/import/m3u":
             try:
                 self._json(200, parse_m3u(data.get("text") or ""))
+            except Exception as e:
+                self._json(500, {"error": str(e)})
+        elif u.path == "/api/wave":
+            # ручная сборка волны: {"seeds": [трек, …]} — иначе волна из лайков
+            seeds = data.get("seeds") if isinstance(data, dict) else None
+            try:
+                self._json(200, build_wave(seeds=seeds if isinstance(seeds, list) else None))
             except Exception as e:
                 self._json(500, {"error": str(e)})
         elif u.path == "/api/player":

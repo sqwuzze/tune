@@ -164,6 +164,36 @@
   .qp-empty{color:var(--dim); font-size:12px; padding:6px 16px; opacity:.65}
   .m3u-btn{all:unset; cursor:pointer; text-align:center; background:var(--panel2); color:var(--dim); border-radius:8px; padding:7px 10px; font-size:12px; margin-top:6px}
   .m3u-btn:hover{color:var(--text)}
+  /* этап 3: топ, лирика, новинки, своя волна */
+  #lyr-panel{position:fixed; top:0; right:0; bottom:0; width:380px; background:var(--panel); border-left:1px solid var(--line); transform:translateX(105%); transition:transform .22s ease; z-index:49; display:flex; flex-direction:column; padding:14px 0}
+  #lyr-panel.open{transform:translateX(0)}
+  #lyr-body{flex:1; overflow-y:auto; padding:6px 20px 16px; line-height:1.7; font-size:14px; white-space:pre-wrap}
+  #lyr-body .lrc{display:block; color:var(--dim); padding:1px 6px; border-radius:6px; cursor:pointer}
+  #lyr-body .lrc:hover{background:var(--panel2)}
+  #lyr-body .lrc.on{color:var(--accent); background:var(--panel2)}
+  #lyr-body .empty{color:var(--dim); opacity:.65; font-size:13px}
+  #seed-btn{all:unset; cursor:pointer; color:var(--dim); font-size:13px}
+  #seed-btn:hover{color:var(--accent2)}
+  .seed-bar{position:fixed; left:50%; transform:translateX(-50%); bottom:92px; z-index:60; background:var(--panel2); border:1px solid var(--line); border-radius:12px; padding:8px 14px; display:flex; gap:14px; align-items:center; font-size:13px; box-shadow:0 6px 24px rgba(0,0,0,.45)}
+  .seed-bar button{all:unset; cursor:pointer; color:var(--accent); padding:2px 6px}
+  .seed-bar button:hover{text-decoration:underline}
+  .tr.seed-pick{outline:1px solid var(--accent); outline-offset:-1px}
+  .rel-wrap{display:block}
+  .rel-grid{display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:14px; padding:10px}
+  .rel-card{cursor:pointer; background:var(--panel); border:1px solid var(--line); border-radius:12px; overflow:hidden; transition:transform .12s ease}
+  .rel-card:hover{transform:translateY(-2px); border-color:var(--accent)}
+  .rel-card img{width:100%; aspect-ratio:1; object-fit:cover; display:block; background:var(--panel2)}
+  .rel-card .ph{width:100%; aspect-ratio:1; display:flex; align-items:center; justify-content:center; font-size:30px; color:var(--dim); background:var(--panel2)}
+  .rel-card .rc-t{padding:8px 10px 2px; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .rel-card .rc-a{padding:0 10px 10px; font-size:12px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .top-sw{display:flex; gap:8px; padding:10px 10px 2px}
+  .top-sw button{background:var(--panel2); color:var(--dim); border:1px solid var(--line); border-radius:8px; padding:5px 12px; font-size:12px; cursor:pointer}
+  .top-sw button.on{color:var(--accent); border-color:var(--accent)}
+  .top-art{display:flex; align-items:center; gap:10px; padding:7px 12px; border-radius:9px; cursor:pointer}
+  .top-art:hover{background:var(--panel2)}
+  .top-art .ta-n{width:24px; color:var(--dim); font-size:12px; text-align:center; flex:none}
+  .top-art .ta-a{flex:1; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .top-art .ta-c{color:var(--dim); font-size:12px}
 </style>
 </head>
 <body>
@@ -176,6 +206,8 @@
       <button id="nav-local">Моя музыка</button>
       <button id="nav-likes">Лайки</button>
       <button id="nav-history">История</button>
+      <button id="nav-top">Топ</button>
+      <button id="nav-new">Новинки</button>
       <div class="sep"></div>
       <button id="nav-settings">⚙ Настройки</button>
     </nav>
@@ -206,7 +238,7 @@
         <button data-src="ym">Яндекс</button>
       </div>
     </header>
-    <div class="vt-row"><div id="view-title">Поиск</div><button id="save-list" title="Сохранить текущий список в плейлист">💾 сохранить список</button></div>
+    <div class="vt-row"><div id="view-title">Поиск</div><button id="seed-btn" title="Выбрать треки и собрать свою волну" style="display:none">⚡ свою волну</button><button id="save-list" title="Сохранить текущий список в плейлист">💾 сохранить список</button></div>
     <div id="wave-screen">
       <div id="wave-hint">♥ моя волна · бесконечная</div>
       <img id="wave-cover" alt="">
@@ -226,6 +258,7 @@
       <button id="next" title="Вперёд"><svg viewBox="0 0 24 24"><path d="M5 4l10 8-10 8V4z"/><line x1="19" y1="5" x2="19" y2="19"/></svg></button>
       <button id="repeat" title="Повтор (R)"><svg viewBox="0 0 24 24"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg></button>
       <button id="queue-btn" title="Очередь (Q)"><svg viewBox="0 0 24 24"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="12" y2="17"/><path d="M15 13.6v6l5.5-3z"/></svg></button>
+      <button id="lyr-btn" title="Текст песни"><svg viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg></button>
       <button id="rate" title="Режим: нажми, чтобы переключить">orig</button>
     </div>
     <div class="seek">
@@ -249,6 +282,15 @@
   <ul id="qp-cur"></ul>
   <div class="qp-sec">дальше</div>
   <ul id="qp-next"></ul>
+</div>
+<div id="lyr-panel">
+  <div class="qp-head">Текст песни <button id="lyr-close" title="Закрыть">✕</button></div>
+  <div id="lyr-body"><span class="empty">выбери трек — и текст подтянется</span></div>
+</div>
+<div class="seed-bar" id="seed-bar" style="display:none">
+  <span id="seed-n">выбрано: 0</span>
+  <button id="seed-go">▶ собрать волну</button>
+  <button id="seed-x">отмена</button>
 </div>
 <div id="status"></div>
 <script>
@@ -328,6 +370,7 @@ document.addEventListener("keydown", e => {
   else if(e.code === "KeyS"){ toggleShuffle(); }
   else if(e.code === "KeyR"){ cycleRepeat(); }
   else if(e.code === "KeyQ"){ toggleQueuePanel(); }
+  else if(e.code === "KeyT"){ toggleLyrics(); }
 });
 
 if("mediaSession" in navigator){
@@ -379,7 +422,7 @@ async function startWave(){
   playAt(tracks, 0);
 }
 function markNav(v){
-  const map = {wave:"nav-wave", local:"nav-local", likes:"nav-likes", history:"nav-history", settings:"nav-settings"};
+  const map = {wave:"nav-wave", local:"nav-local", likes:"nav-likes", history:"nav-history", top:"nav-top", new:"nav-new", settings:"nav-settings"};
   Object.keys(map).forEach(k => { const el = $("#" + map[k]); if(el) el.classList.toggle("on", k === v); });
 }
 function showWaveScreen(on){
@@ -469,7 +512,12 @@ function trackLi(t, i, list){
   const ae = li.querySelector(".t-artist");
   ae.textContent = t.artist || (t.type === "local" ? "локальный файл" : "");
   if(t.artist) ae.onclick = e => { e.stopPropagation(); openArtist(firstArtist(t.artist)); };
-  li.onclick = () => { if(waveMode){ waveMode = false; showWaveScreen(false); } playAt(list, i); };
+  li.onclick = () => {
+    if(seedMode && t.id){ toggleSeed(t, li); return; }     // режим «своя волна»: клик выбирает seed
+    if(waveMode){ waveMode = false; showWaveScreen(false); }
+    playAt(list, i);
+  };
+  if(seedMode && t.id && seedSet.has(seedKey(t))) li.classList.add("seed-pick");
   li.querySelector(".add").onclick = e => { e.stopPropagation(); addToPlaylist(t); };
   li.querySelector(".heart").onclick = e => { e.stopPropagation(); toggleLike(t); };
   li.querySelector(".nxt").onclick = e => { e.stopPropagation(); playNextInQueue(t); };
@@ -538,6 +586,7 @@ async function playAt(list, i, opts){
   pendingSeek = opts.seek || 0;
   applyRate();
   renderQueuePanel();
+  if($("#lyr-panel").classList.contains("open")) loadLyricsForCurrent();   // новый трек — новый текст
   if(t.type === "local"){
     audio.src = "/api/localfile?p=" + encodeURIComponent(t.path);
   } else if(t.type === "ym"){
@@ -681,6 +730,7 @@ audio.ontimeupdate = () => {
   $("#cur").textContent = fmt(audio.currentTime);
   $("#dur").textContent = fmt(audio.duration);
   if(audio.duration) $("#seekbar").value = audio.currentTime / audio.duration * 100;
+  if($("#lyr-panel").classList.contains("open")) highlightLrc(false);   // строка текста под текущую позицию
 };
 $("#seekbar").oninput = () => { seeking = true; };
 $("#seekbar").onchange = e => { if(audio.duration) audio.currentTime = e.target.value/100*audio.duration; seeking = false; savePlayer(); };
@@ -979,7 +1029,7 @@ async function renderSettings(){
         <div class="set-h">▶ Воспроизведение</div>
         <div class="set-row"><label><input type="checkbox" id="set-pitch" ${st.pitch ? "checked" : ""}> сохранять высоту голоса (без slowed/nightcore-эффекта)</label></div>
         <div class="set-note">Кнопка в плеере переключает режимы: orig → slowed → sped up. Режим держится при смене треков и сбрасывается на orig при обновлении страницы; громкость запоминается. Без галочки тон меняется вместе со скоростью — как в настоящих slowed-версиях.
-          <br><br>Горячие клавиши: <b>Space</b> — плей/пауза · <b>← / →</b> — трек назад/вперёд · <b>Shift+←/→</b> — перемотка ±10 c · <b>L</b> — лайк · <b>M</b> — звук · <b>S</b> — шафл · <b>R</b> — повтор · <b>Q</b> — очередь. Работает и Media Session: клавиши наушников и управление из уведомления Linux.</div>
+          <br><br>Горячие клавиши: <b>Space</b> — плей/пауза · <b>← / →</b> — трек назад/вперёд · <b>Shift+←/→</b> — перемотка ±10 c · <b>L</b> — лайк · <b>M</b> — звук · <b>S</b> — шафл · <b>R</b> — повтор · <b>Q</b> — очередь · <b>T</b> — текст песни. Работает и Media Session: клавиши наушников и управление из уведомления Linux.</div>
       </div>
       <div class="set-sec">
         <div class="set-h">Данные</div>
@@ -1014,14 +1064,20 @@ async function renderSettings(){
 $("#nav-local").onclick  = () => { waveMode = false; setView("local"); };
 $("#nav-likes").onclick  = () => { waveMode = false; setView("likes"); };
 $("#nav-history").onclick = () => { waveMode = false; setView("history"); };
+$("#nav-top").onclick    = () => { waveMode = false; setView("top"); };
+$("#nav-new").onclick    = () => { waveMode = false; setView("new"); };
 $("#nav-settings").onclick = () => { waveMode = false; setView("settings"); };
 async function setView(v){
   showWaveScreen(false);
   markNav(v);
   view = v;
+  if(v !== "likes") exitSeedMode();
+  $("#seed-btn").style.display = v === "likes" ? "" : "none";
   if(v === "local"){ setViewTitle("Моя музыка"); renderLocal(await api("/api/local")); }
   else if(v === "likes"){ await loadLikes(); setViewTitle(`Лайки ♥`); renderTracks(liked); }
   else if(v === "history"){ await loadHistory(); setViewTitle("История · последние 50"); renderTracks(history); }
+  else if(v === "top"){ await renderTop(); }
+  else if(v === "new"){ setViewTitle("Новинки от избранных"); await renderNew(); }
   else if(v === "settings"){ await renderSettings(); }
   else { setViewTitle("Поиск"); $("#tracks").innerHTML = `<li class="empty">введи запрос сверху</li>`; setSaveBtn(false); }
 }
@@ -1070,7 +1126,7 @@ function renderQueuePanel(){
 function toggleQueuePanel(on){
   const p = $("#queue-panel");
   const open = on === undefined ? !p.classList.contains("open") : on;
-  if(open) renderQueuePanel();
+  if(open){ $("#lyr-panel").classList.remove("open"); renderQueuePanel(); }   // боковые панели не пересекаются
   p.classList.toggle("open", open);
 }
 $("#queue-btn").onclick = () => toggleQueuePanel();
@@ -1147,6 +1203,193 @@ $("#imp-m3u-file").onchange = async e => {
   renderTracks(list);
   status(`M3U: ${list.length} треков — сохрани список в плейлист кнопкой сверху`);
 };
+
+/* ---------- своя волна: ручной выбор seed-треков ---------- */
+let seedMode = false;
+const seedSet = new Set();
+const seedKey = t => (t.type || "") + ":" + t.id;
+function updateSeedBar(){
+  $("#seed-n").textContent = "выбрано: " + seedSet.size;
+  $("#seed-go").style.opacity = seedSet.size ? "1" : ".45";
+}
+function exitSeedMode(){
+  seedMode = false; seedSet.clear();
+  $("#seed-bar").style.display = "none";
+  document.querySelectorAll(".tr.seed-pick").forEach(el => el.classList.remove("seed-pick"));
+}
+function toggleSeed(t, li){
+  const k = seedKey(t);
+  if(seedSet.has(k)){ seedSet.delete(k); li.classList.remove("seed-pick"); }
+  else { seedSet.add(k); li.classList.add("seed-pick"); }
+  updateSeedBar();
+}
+$("#seed-btn").onclick = () => {
+  seedMode = true; updateSeedBar();
+  $("#seed-bar").style.display = "flex";
+  status("кликай треки — выберешь seed-треки для своей волны");
+};
+$("#seed-x").onclick = () => exitSeedMode();
+$("#seed-go").onclick = async () => {
+  if(!seedSet.size){ status("выбери хотя бы один трек"); return; }
+  const seeds = liked.filter(t => seedSet.has(seedKey(t)));
+  exitSeedMode();
+  waveMode = true;
+  showWaveScreen(true);
+  status("собираю волну из выбранных треков…");
+  let tracks = [];
+  try{
+    tracks = await api("/api/wave", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({seeds})});
+  }catch{}
+  if(!Array.isArray(tracks) || !tracks.length){ status("из этих seed-треков волну собрать не вышло"); return; }
+  waveQueue = tracks; waveQi = 0; waveBuilt = true;
+  setWaveInfo(tracks[0]);
+  playAt(tracks, 0);
+};
+
+/* ---------- топ прослушиваний ---------- */
+let topPeriod = "week";
+async function renderTop(period){
+  topPeriod = period || topPeriod;
+  setViewTitle("Топ · " + (topPeriod === "week" ? "неделя" : "всё время"));
+  const ul = $("#tracks");
+  ul.innerHTML = `<li class="empty">собираю статистику…</li>`;
+  let data = {tracks: [], artists: []};
+  try{ data = await api("/api/top?period=" + topPeriod); }catch{}
+  ul.innerHTML = "";
+  const sw = document.createElement("li");
+  sw.className = "top-sw";
+  sw.innerHTML = `<button data-p="week" class="${topPeriod === "week" ? "on" : ""}">неделя</button><button data-p="all" class="${topPeriod === "all" ? "on" : ""}">всё время</button>`;
+  sw.querySelectorAll("button").forEach(b => b.onclick = () => renderTop(b.dataset.p));
+  ul.appendChild(sw);
+  const tracks = (data.tracks || []).filter(t => t.url || t.path || t.id);
+  const arts = data.artists || [];
+  if(!tracks.length && !arts.length){
+    const em = document.createElement("li");
+    em.className = "empty";
+    em.textContent = "пока нечего показать — включи музыку, и статистика соберётся";
+    ul.appendChild(em);
+    return;
+  }
+  if(tracks.length){
+    const h1 = document.createElement("li"); h1.className = "album-h"; h1.textContent = "треки"; ul.appendChild(h1);
+    tracks.forEach((t, i) => ul.appendChild(trackLi(t, i, tracks)));
+  }
+  if(arts.length){
+    const h2 = document.createElement("li"); h2.className = "album-h"; h2.textContent = "артисты"; ul.appendChild(h2);
+    arts.forEach((a, i) => {
+      const li = document.createElement("li");
+      li.className = "top-art";
+      li.innerHTML = `<span class="ta-n">${i + 1}</span><span class="ta-a"></span><span class="ta-c">${a.n} ▶</span>`;
+      li.querySelector(".ta-a").textContent = a.artist || "";
+      li.title = "Открыть исполнителя";
+      li.onclick = () => openArtist(firstArtist(a.artist));
+      ul.appendChild(li);
+    });
+  }
+}
+
+/* ---------- новинки от избранных артистов ---------- */
+async function renderNew(){
+  const ul = $("#tracks");
+  ul.innerHTML = `<li class="empty">смотрю, что выходят у избранных…</li>`;
+  let rel = [];
+  try{ rel = await api("/api/new_releases?months=6"); }catch{}
+  if(!Array.isArray(rel) || !rel.length){
+    ul.innerHTML = `<li class="empty">пока пусто: нужен вход в Яндекс Музыку и пара ★ артистов в избранном</li>`;
+    return;
+  }
+  ul.innerHTML = "";
+  const wrap = document.createElement("li");
+  wrap.className = "rel-wrap";
+  const grid = document.createElement("div");
+  grid.className = "rel-grid";
+  rel.forEach(a => {
+    const card = document.createElement("div");
+    card.className = "rel-card";
+    const img = a.cover ? `<img src="${esc(a.cover)}" loading="lazy">` : `<div class="ph">💿</div>`;
+    card.innerHTML = `${img}<div class="rc-t"></div><div class="rc-a"></div>`;
+    card.querySelector(".rc-t").textContent = (a.title || "") + (a.year ? " · " + a.year : "");
+    card.querySelector(".rc-a").textContent = a.artist || "";
+    card.title = "Открыть альбом";
+    card.onclick = () => openAlbum(a.id);
+    grid.appendChild(card);
+  });
+  wrap.appendChild(grid);
+  ul.appendChild(wrap);
+}
+
+/* ---------- текст песни ---------- */
+let lyrLines = [], lyrHi = -1;
+function toggleLyrics(on){
+  const p = $("#lyr-panel");
+  const open = on === undefined ? !p.classList.contains("open") : on;
+  if(open){ $("#queue-panel").classList.remove("open"); loadLyricsForCurrent(); }
+  p.classList.toggle("open", open);
+}
+$("#lyr-btn").onclick = () => toggleLyrics();
+$("#lyr-close").onclick = () => toggleLyrics(false);
+function parseLrc(text){
+  const out = [];
+  String(text).split(/\r?\n/).forEach(line => {
+    const clean = line.replace(/\[[^\]]*\]/g, "").trim();
+    if(!clean) return;
+    const ms = [...line.matchAll(/\[(\d{1,2}):(\d{2})(?:[.:](\d{1,2}))?\]/g)];
+    if(ms.length){
+      ms.forEach(m => out.push({time: +m[1] * 60 + +m[2] + (m[3] ? +("0." + m[3]) : 0), text: clean}));
+    } else {
+      out.push({time: -1, text: clean});
+    }
+  });
+  out.sort((a, b) => a.time - b.time);
+  return out;
+}
+async function loadLyricsForCurrent(){
+  const t = queue[qi];
+  const body = $("#lyr-body");
+  const my = playToken;                       // если трек сменился, пока грузились — не рисуем
+  lyrLines = []; lyrHi = -1;
+  if(!t){ body.innerHTML = `<span class="empty">ничего не играет</span>`; return; }
+  body.innerHTML = `<span class="empty">ищу текст…</span>`;
+  let d = null;
+  try{
+    d = await api("/api/lyrics?id=" + encodeURIComponent(t.id || "") +
+      "&type=" + encodeURIComponent(t.type || "") +
+      "&title=" + encodeURIComponent(t.title || t.name || "") +
+      "&artist=" + encodeURIComponent(t.artist || "") +
+      "&dur=" + encodeURIComponent(t.duration || 0));
+  }catch{}
+  if(my !== playToken || !$("#lyr-panel").classList.contains("open")) return;
+  if(!d || (!d.synced && !d.plain)){
+    body.innerHTML = `<span class="empty">текст не найден</span>`;
+    return;
+  }
+  if(d.synced){
+    lyrLines = parseLrc(d.synced);
+    body.innerHTML = "";
+    lyrLines.forEach(ln => {
+      const sp = document.createElement("span");
+      sp.className = "lrc";
+      sp.textContent = ln.text;
+      if(ln.time >= 0) sp.onclick = () => { audio.currentTime = ln.time + 0.05; audio.play().catch(()=>{}); };
+      body.appendChild(sp);
+    });
+    highlightLrc(true);
+  } else {
+    body.textContent = d.plain;
+  }
+}
+function highlightLrc(force){
+  if(!lyrLines.length) return;
+  const ct = audio.currentTime;
+  let k = -1;
+  for(let i = 0; i < lyrLines.length; i++){ if(lyrLines[i].time <= ct + 0.3) k = i; else break; }
+  if(k === lyrHi && !force) return;
+  lyrHi = k;
+  const body = $("#lyr-body");
+  body.querySelectorAll(".lrc.on").forEach(el => el.classList.remove("on"));
+  const el = body.children[k];
+  if(el){ el.classList.add("on"); el.scrollIntoView({block: "center", behavior: force ? "auto" : "smooth"}); }
+}
 
 loadLikes(); loadPlaylists(); loadFavs();
 restorePlayer();

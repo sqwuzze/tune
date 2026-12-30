@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=tune
+GenericName=Музыкальный плеер
+Comment=Локальный плеер: волна из лайков, своя музыка, плейлисты
+# сначала запусти сервис (см. contrib/tune.service), потом открывай веб-интерфейс
+Exec=xdg-open http://127.0.0.1:8787
+Icon=multimedia-player
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+StartupNotify=false
