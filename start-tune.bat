@@ -37,6 +37,11 @@ if not exist "%VPY%" (
   echo Создаю виртуальное окружение .venv...
   %PYEXE% -m venv .venv
 )
+"%VPY%" -m pip --version >nul 2>nul
+if errorlevel 1 (
+  echo Пересоздаю .venv (внутри нет pip)...
+  %PYEXE% -m venv --clear .venv
+)
 if not exist "%VPY%" (
   echo Не удалось создать окружение .venv
   pause

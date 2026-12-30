@@ -18,12 +18,13 @@
 
 ```sh
 git clone https://github.com/sqwuzze/tune.git && cd tune
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt   # опционально: yandex-music, mutagen
-.venv/bin/python tune.py
+./start-tune.sh
 ```
 
 Открыть <http://127.0.0.1:8787>.
+
+`start-tune.sh` делает всё сам: создаёт `.venv`, ставит в него `yt-dlp` и
+опциональные пакеты (`yandex-music`, `mutagen`), затем запускает плеер.
 
 ### Windows
 
