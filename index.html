@@ -86,9 +86,15 @@
   #t-title{font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
   #t-artist{color:var(--dim); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
   .controls{display:flex; gap:8px; align-items:center}
-  .controls button{all:unset; cursor:pointer; font-size:18px; color:var(--dim); padding:6px}
+  .controls button{all:unset; cursor:pointer; font-size:18px; color:var(--dim); padding:6px; display:flex; align-items:center}
   .controls button:hover{color:var(--text)}
   .controls button.on{color:var(--accent2)}
+  .controls button svg{width:19px; height:19px; display:block; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round}
+  #play .ic-pause{display:none}
+  #play.playing .ic-play{display:none}
+  #play.playing .ic-pause{display:block}
+  #repeat{position:relative}
+  #repeat.one::after{content:"1"; position:absolute; top:1px; right:-1px; font-size:9px; font-weight:700; color:currentColor}
   #play{font-size:22px; color:var(--text)}
   .seek{flex:1; display:flex; align-items:center; gap:10px}
   .seek span{color:var(--dim); font-variant-numeric:tabular-nums; font-size:12px; width:38px; text-align:center}
@@ -186,11 +192,11 @@
     <img id="cover" alt="">
     <div class="meta"><div id="t-title">ничего не играет</div><div id="t-artist"></div></div>
     <div class="controls">
-      <button id="shuffle" title="Шафл (S)">🔀</button>
-      <button id="prev" title="Назад">⏮</button>
-      <button id="play" title="Играть/пауза">▶</button>
-      <button id="next" title="Вперёд">⏭</button>
-      <button id="repeat" title="Повтор (R)">🔁</button>
+      <button id="shuffle" title="Шафл (S)"><svg viewBox="0 0 24 24"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg></button>
+      <button id="prev" title="Назад"><svg viewBox="0 0 24 24"><path d="M19 20 9 12l10-8v16z"/><line x1="5" y1="5" x2="5" y2="19"/></svg></button>
+      <button id="play" title="Играть/пауза"><svg class="ic-play" viewBox="0 0 24 24"><path d="M7 4.8v14.4L19 12z"/></svg><svg class="ic-pause" viewBox="0 0 24 24"><line x1="8.5" y1="5" x2="8.5" y2="19"/><line x1="15.5" y1="5" x2="15.5" y2="19"/></svg></button>
+      <button id="next" title="Вперёд"><svg viewBox="0 0 24 24"><path d="M5 4l10 8-10 8V4z"/><line x1="19" y1="5" x2="19" y2="19"/></svg></button>
+      <button id="repeat" title="Повтор (R)"><svg viewBox="0 0 24 24"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg></button>
       <button id="rate" title="Режим: нажми, чтобы переключить">orig</button>
     </div>
     <div class="seek">
@@ -252,11 +258,11 @@ function toggleShuffle(){
   }
   if(cur) qi = Math.max(0, queue.indexOf(cur));   // текущий трек не прерываем
   updateShuffleBtn();
-  status(shuffleOn ? "🔀 шафл включён" : "шафл выключен");
+  status(shuffleOn ? "шафл включён" : "шафл выключен");
 }
 function updateRepeatBtn(){
   const b = $("#repeat");
-  b.textContent = repeatMode === 1 ? "🔂" : "🔁";
+  b.classList.toggle("one", repeatMode === 1);   // «1» — повтор одного трека
   b.classList.toggle("on", repeatMode !== 0);
   b.title = "Повтор (R): " + ["выключен", "один трек", "вся очередь"][repeatMode];
 }
@@ -275,7 +281,7 @@ document.addEventListener("keydown", e => {
   else if(e.code === "ArrowRight"){ e.preventDefault(); if(e.shiftKey && isFinite(audio.duration)) audio.currentTime = Math.min(audio.duration, audio.currentTime + 10); else next(); }
   else if(e.code === "ArrowLeft"){ e.preventDefault(); if(e.shiftKey) audio.currentTime = Math.max(0, audio.currentTime - 10); else prev(); }
   else if(e.code === "KeyL"){ const t = queue[qi]; if(t){ toggleLike(t); if(waveMode) setWaveInfo(t); } }
-  else if(e.code === "KeyM"){ audio.muted = !audio.muted; status(audio.muted ? "🔇 звук выключен" : "звук включён"); }
+  else if(e.code === "KeyM"){ audio.muted = !audio.muted; status(audio.muted ? "звук выключен" : "звук включён"); }
   else if(e.code === "KeyS"){ toggleShuffle(); }
   else if(e.code === "KeyR"){ cycleRepeat(); }
 });
@@ -470,7 +476,7 @@ async function playAt(list, i){
     audio.src = r.url;
   }
   audio.play().catch(()=>{});
-  $("#play").textContent = "⏸";
+  $("#play").classList.add("playing");
   prefetchNext();
 }
 function prefetchNext(){
@@ -541,7 +547,7 @@ function prev(){
   if(repeatMode === 2 && qi === 0 && queue.length) return playAt(queue, queue.length-1);
   if(qi > 0) playAt(queue, qi-1);
 }
-$("#play").onclick = () => { if(audio.paused){ audio.play(); $("#play").textContent="⏸"; } else { audio.pause(); $("#play").textContent="▶"; } };
+$("#play").onclick = () => { if(audio.paused){ audio.play(); $("#play").classList.add("playing"); } else { audio.pause(); $("#play").classList.remove("playing"); } };
 $("#next").onclick = next; $("#prev").onclick = prev;
 $("#t-artist").onclick = () => { const t = queue[qi]; if(t && t.artist) openArtist(firstArtist(t.artist)); };
 audio.onended = () => {
@@ -570,9 +576,9 @@ audio.onerror = async () => {
     else skipBroken();
   }catch{ skipBroken(); }
 };
-audio.onplay  = () => { $("#play").textContent = "⏸"; applyRate(); if("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; };
+audio.onplay  = () => { $("#play").classList.add("playing"); applyRate(); if("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; };
 audio.oncanplay = () => applyRate();   // новый трек загрузился — режим slowed/sped up применяется заново
-audio.onpause = () => { $("#play").textContent = "▶"; if("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; };
+audio.onpause = () => { $("#play").classList.remove("playing"); if("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; };
 audio.onplaying = () => {                 // трек реально заиграл — пишем в историю
   const t = queue[qi];
   if(!t || loggedKey === currentKey) return;
