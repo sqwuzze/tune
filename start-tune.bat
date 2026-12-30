@@ -20,4 +20,4 @@ echo Установите Python 3.10+ с https://www.python.org/downloads/
 echo и при установке отметьте галочку "Add python.exe to PATH".
 
 :end
-pause
+pause

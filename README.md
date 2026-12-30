@@ -70,7 +70,8 @@ python3 -m venv .venv
 ## Требования
 
 - Python 3.10+
-- [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) — в `PATH` или `~/.local/bin/yt-dlp`
+- [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) — в `PATH`, рядом с `tune.py`,
+  в `bin`/`Scripts` venv или в `~/.local/bin`
 - (опционально) [`yandex-music`](https://pypi.org/project/yandex-music/) — для Яндекс Музыки
 
 Бэкенд сам по себе не требует pip-зависимостей; `yandex-music` подтянет `requests`.
