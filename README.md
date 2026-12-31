@@ -21,6 +21,17 @@
 
 ### Linux / macOS
 
+Одной командой — скачает проект в `~/.local/share/tune`, поставит всё и
+сразу поднимет плеер (браузер откроется сам):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/sqwuzze/tune/main/install.sh | sh
+```
+
+Дальше плеер запускается командой `tune` из любого терминала.
+
+Или вручную — из папки проекта (её можно держать где угодно):
+
 ```sh
 git clone https://github.com/sqwuzze/tune.git && cd tune
 ./install.sh     # создаст .venv, поставит yt-dlp и положит команду tune в ~/.local/bin

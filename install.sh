@@ -1,21 +1,51 @@
 #!/usr/bin/env bash
-# tune: разовая установка (Linux/macOS).
+# tune: установщик (Linux/macOS). Два режима:
 #
-#   1) проверяет Python 3.10+;
-#   2) создаёт .venv в папке проекта, ставит yt-dlp (+ опционально yandex-music, mutagen);
-#   3) кладёт команду tune в ~/.local/bin — после этого `tune` работает из любого места.
+#   1) одной командой (скачает проект в ~/.local/share/tune, поставит всё
+#      и сразу поднимет сервер):
 #
-# Запуск: ./install.sh  (из папки проекта; можно запускать повторно,
-# например после переноса проекта — симлинк укажет на новое место).
+#        curl -fsSL https://raw.githubusercontent.com/sqwuzze/tune/main/install.sh | sh
+#
+#   2) из папки проекта: ./install.sh — проект остаётся где лежит,
+#      создаётся окружение и команда tune в ~/.local/bin.
+#
+# Скрипт намеренно POSIX: при «curl | sh» его может выполнять dash.
 
-set -euo pipefail
+set -eu
 
-SELF="$0"
-REAL="$(readlink -f "$SELF" 2>/dev/null || realpath "$SELF" 2>/dev/null || echo "$SELF")"
-HERE="$(cd "$(dirname "$REAL")" && pwd)"
+REPO_URL="https://github.com/sqwuzze/tune.git"
+INSTALL_DIR="${TUNE_INSTALL_DIR:-$HOME/.local/share/tune}"
+
+# --- откуда ставим: из папки проекта (если рядом лежит проект) или клон ---
+SCRIPT_DIR=""
+case "$0" in
+  *install.sh) SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)" || SCRIPT_DIR="" ;;
+esac
+
+if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/tune.py" ]; then
+  HERE="$SCRIPT_DIR"
+elif [ -f "./tune.py" ]; then
+  HERE="$(pwd)"
+else
+  command -v git >/dev/null 2>&1 || {
+    echo "tune: для установки нужен git (либо скачайте проект и запустите ./install.sh из его папки)." >&2
+    exit 1
+  }
+  if [ -d "$INSTALL_DIR/.git" ]; then
+    echo "tune: обновляю существующий $INSTALL_DIR ..."
+    git -C "$INSTALL_DIR" pull --ff-only \
+      || echo "tune: предупреждение — не обновилось; ставлю из существующей версии." >&2
+  else
+    echo "tune: качаю проект в $INSTALL_DIR ..."
+    mkdir -p "$(dirname -- "$INSTALL_DIR")"
+    rm -rf "$INSTALL_DIR"
+    git clone --depth 1 "$REPO_URL" "$INSTALL_DIR"
+  fi
+  HERE="$INSTALL_DIR"
+fi
 
 [ -f "$HERE/tune.py" ] || {
-  echo "tune: tune.py не найден — запустите ./install.sh из папки проекта." >&2
+  echo "tune: tune.py не найден рядом с установщиком ($HERE)." >&2
   exit 1
 }
 
@@ -36,13 +66,15 @@ ln -sfn "$HERE/tune" "$BIN/tune"
 echo "tune: команда установлена: $BIN/tune -> $HERE/tune"
 case ":$PATH:" in
   *":$BIN:"*)
-    echo "tune: готово. Запускайте: tune"
     ;;
   *)
     echo "" >&2
     echo "tune: внимание — $BIN не в PATH." >&2
     echo "tune: добавьте строку в ~/.profile и перезапустите терминал:" >&2
     echo '    export PATH="$HOME/.local/bin:$PATH"' >&2
-    echo "tune: или пока запускайте напрямую: $HERE/tune"
     ;;
 esac
+
+# --- сразу поднимаем сервер (браузер откроется сам; остановить: tune stop) ---
+echo "tune: запускаю плеер ..."
+"$BIN/tune" || echo "tune: предупреждение — сервер не поднялся; попробуйте позже командой: tune" >&2
