@@ -17,7 +17,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/tune
-ExecStart=%h/tune/.venv/bin/python %h/tune/tune.py
+ExecStart=%h/tune/.venv/bin/python -u %h/tune/tune.py
 Environment=TUNE_PORT=8787
 Restart=on-failure
 RestartSec=2

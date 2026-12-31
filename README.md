@@ -16,37 +16,43 @@
 
 ## Установка и запуск
 
-### Linux
+Полная инструкция, автозапуск, обновление и ответы на любые вопросы —
+в [INSTALL.md](INSTALL.md).
 
-Нужен Python 3.10+. Все команды — из папки репозитория:
+### Linux / macOS
 
 ```sh
 git clone https://github.com/sqwuzze/tune.git && cd tune
-python3 -m venv .venv
-.venv/bin/pip install yt-dlp
-.venv/bin/pip install -r requirements.txt   # опционально: Яндекс Музыка и обложки
-.venv/bin/python tune.py
+./install.sh     # создаст .venv, поставит yt-dlp и положит команду tune в ~/.local/bin
+tune             # поднимет плеер — браузер с http://127.0.0.1:8787 откроется сам
 ```
 
-Открыть <http://127.0.0.1:8787>. Если опциональные пакеты не ставятся —
-плеер работает и без них (без Яндекса и обложек).
+Скачали ZIP вместо clone — то же самое: распакуйте, откройте терминал в папке
+и выполните те же две команды. Папку можно держать где угодно: `install.sh`
+свяжет команду с тем местом, где проект лежит сейчас.
+
+Сервер работает в фоне, терминал остаётся свободным:
+
+| Команда         | Что делает                                             |
+|-----------------|--------------------------------------------------------|
+| `tune`          | запустить и открыть браузер                            |
+| `tune stop`     | остановить                                             |
+| `tune status`   | проверить, работает ли и по какому адресу              |
+| `tune restart`  | перезапустить                                         |
+| `tune fg`       | запуск в переднем плане (остановка — Ctrl+C)           |
 
 ### Windows
 
 1. Скачайте весь репозиторий (кнопка **Code → Download ZIP** на главной
-   страницы, или `git clone`) и распакуйте. Важно: `start-tune.bat` должен
+   странице, или `git clone`) и распакуйте. Важно: `start-tune.bat` должен
    лежать рядом с `tune.py` — отдельный bat из релиза без репозитория
    работать не может.
-2. Двойной клик по `start-tune.bat` — всё установится и запустится автоматически.
-   При первом запуске скрипт создаёт виртуальное окружение `.venv`, ставит в него
-   `yt-dlp`, `yandex-music`, `mutagen` и раскидывает ярлык `tune` в меню Пуск
-   и на рабочий стол. Если Python 3.10+ не найден, скрипт сначала пробует
-   поставить его через `winget`; если не вышло — попросит установить Python с
-   [python.org](https://www.python.org/downloads/) (галочка «Add python.exe to
-   PATH») и запустить bat ещё раз.
-3. Браузер с <http://127.0.0.1:8787> откроется сам.
-4. Дальше запускайте через ярлык `tune` (Пуск или рабочий стол) — он запускает
-   тот же батник. Закрытие окна консоли останавливает плеер.
+2. Двойной клик по `start-tune.bat` — всё установится и запустится автоматически:
+   создастся `.venv`, поставятся `yt-dlp`, `yandex-music`, `mutagen`, а в меню
+   Пуск и на рабочий стол ляжет ярлык `tune`. Если Python 3.10+ не найден,
+   скрипт сам попробует поставить его через `winget` или python.org.
+3. Браузер с <http://127.0.0.1:8787> откроется сам. Дальше запускайте через
+   ярлык `tune`; закрытие окна консоли останавливает плеер.
 
 Данные плеера (лайки, плейлисты, кэш) хранятся в `%USERPROFILE%\.config\tune`,
 локальная музыка — в `%USERPROFILE%\Music`.
@@ -83,9 +89,11 @@ python3 -m venv .venv
 ## Требования
 
 - Python 3.10+
-- [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) — в `PATH`, рядом с `tune.py`,
-  в `bin`/`Scripts` venv или в `~/.local/bin`
-- (опционально) [`yandex-music`](https://pypi.org/project/yandex-music/) — для Яндекс Музыки
+- [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) — `install.sh` / `start-tune.bat`
+  ставят его в `.venv` автоматически; бэкенд также находит его в `PATH`,
+  рядом с `tune.py` или в `~/.local/bin`
+- (опционально) [`yandex-music`](https://pypi.org/project/yandex-music/) и
+  `mutagen` — в `requirements.txt`, ставятся тем же установщиком
 
 Бэкенд сам по себе не требует pip-зависимостей; `yandex-music` подтянет `requests`.
 
@@ -100,25 +108,9 @@ python3 -m venv .venv
 совпадение имён, безопасность путей (`safe_local_path`, обход `/api/cachefile`),
 M3U-экспорт/импорт и статистику прослушиваний. Сеть не нужна.
 
-## Сервис
+## Автозапуск
 
-`contrib/tune.service` — user-сервис systemd, `contrib/tune.desktop` — ярлык меню:
-
-```sh
-mkdir -p ~/.config/systemd/user
-cp contrib/tune.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now tune
-journalctl --user -u tune -f     # логи
-```
-
-Если проект лежит не в `~/tune` — поправь `WorkingDirectory` и `ExecStart`.
-Ярлык: `cp contrib/tune.desktop ~/.local/share/applications/` (запускает браузер
-на <http://127.0.0.1:8787>).
-
-Яндекс Музыка входит один раз по device-code: жми «Яндекс» в поиске →
-«войти через код Яндекса» → открыть ссылку и ввести код. Токен сохраняется
-в `~/.config/tune/ym_token.json`.
+Сервис systemd и ярлык меню для Linux — в [INSTALL.md](INSTALL.md#автозапуск-linux).
 
 ## Настройки
 
@@ -140,10 +132,12 @@ journalctl --user -u tune -f     # логи
 локальной сети:
 
 ```sh
-TUNE_HOST=0.0.0.0 .venv/bin/python tune.py
+tune stop
+TUNE_HOST=0.0.0.0 tune
 ```
 
-При запуске напечатает адрес вида `http://192.168.x.x:8787` — его и открывает
+При запуске напечатает адрес вида `http://192.168.x.x:8787` (в логе
+`~/.config/tune/server.log`) — его и открывает
 друг в браузере на своём компьютере. Если включён брандмауэр, разрешите порт:
 
 ```sh
@@ -162,6 +156,9 @@ sudo ufw allow 8787/tcp        # или: sudo firewall-cmd --add-port=8787/tcp -
   браузер не ест, докачиваются в кэш и отдаются с Range-поддержкой.
 - `index.html` — весь фронтенд: vanilla JS, один файл, тёмная тема.
   Очередь, волна, перемотка, режимы скорости — на `<audio>`.
+- `tune` + `install.sh` — лаунчер и установщик (bash): создают `.venv`,
+  ставят зависимости и кладут команду `tune` в `~/.local/bin` (Linux/macOS);
+  на Windows то же делает `start-tune.bat`.
 
 ## Ограничения
 
