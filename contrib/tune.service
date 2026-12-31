@@ -1,13 +1,14 @@
 # tune — локальный плеер (user-сервис systemd).
 #
-# Установка:
+# Установка (проект в ~/.local/share/tune — место по умолчанию
+# для установки одной командой):
 #   mkdir -p ~/.config/systemd/user
-#   cp contrib/tune.service ~/.config/systemd/user/
+#   cp ~/.local/share/tune/contrib/tune.service ~/.config/systemd/user/
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now tune
 #   journalctl --user -u tune -f        # смотреть логи
 #
-# Если проект лежит не в ~/tune — поправь WorkingDirectory и ExecStart.
+# Если проект лежит в другом месте — поправь WorkingDirectory и ExecStart.
 
 [Unit]
 Description=tune — локальный музыкальный плеер
@@ -16,8 +17,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/tune
-ExecStart=%h/tune/.venv/bin/python -u %h/tune/tune.py
+WorkingDirectory=%h/.local/share/tune
+ExecStart=%h/.local/share/tune/.venv/bin/python -u %h/.local/share/tune/tune.py
 Environment=TUNE_PORT=8787
 Restart=on-failure
 RestartSec=2

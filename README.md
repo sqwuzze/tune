@@ -167,9 +167,11 @@ sudo ufw allow 8787/tcp        # или: sudo firewall-cmd --add-port=8787/tcp -
   браузер не ест, докачиваются в кэш и отдаются с Range-поддержкой.
 - `index.html` — весь фронтенд: vanilla JS, один файл, тёмная тема.
   Очередь, волна, перемотка, режимы скорости — на `<audio>`.
-- `tune` + `install.sh` — лаунчер и установщик (bash): создают `.venv`,
-  ставят зависимости и кладут команду `tune` в `~/.local/bin` (Linux/macOS);
-  на Windows то же делает `start-tune.bat`.
+- `tune` + `install.sh` — лаунчер и установщик: создают `.venv`,
+  ставят зависимости и кладут команду `tune` в `~/.local/bin` (Linux/macOS;
+  `install.sh` написан на POSIX sh, поэтому его можно выполнять через
+  `curl ... | sh` при любом `/bin/sh`); на Windows то же делает
+  `start-tune.bat`.
 
 ## Ограничения
 

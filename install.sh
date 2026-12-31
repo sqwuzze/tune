@@ -70,8 +70,9 @@ case ":$PATH:" in
   *)
     echo "" >&2
     echo "tune: внимание — $BIN не в PATH." >&2
-    echo "tune: добавьте строку в ~/.profile и перезапустите терминал:" >&2
+    echo "tune: для bash/zsh добавьте строку в ~/.profile и перезапустите терминал:" >&2
     echo '    export PATH="$HOME/.local/bin:$PATH"' >&2
+    echo "tune: для fish: fish_add_path $BIN" >&2
     ;;
 esac
 

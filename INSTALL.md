@@ -85,14 +85,21 @@ tune
 
 ### Если `tune: command not found`
 
-Каталог `~/.local/bin` не попал в PATH. Добавьте:
+Каталог `~/.local/bin` не попал в PATH. Для bash/zsh добавьте:
 
 ```sh
 echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile
 ```
 
-и перезапустите терминал (или `source ~/.profile`). `./install.sh` при установке
-тоже подсказывает это, если заметит проблему.
+и перезапустите терминал (или `source ~/.profile`).
+
+Для fish (по умолчанию, например, в CachyOS):
+
+```sh
+fish_add_path ~/.local/bin
+```
+
+`./install.sh` при установке тоже подсказывает это, если заметит проблему.
 
 ### Ручная установка (без install.sh)
 
@@ -124,21 +131,25 @@ python3 -m venv .venv
 
 ### Сервис systemd (user)
 
+При установке одной командой проект лежит в `~/.local/share/tune` — команды
+ниже предполагają это (если ставили из своей папки, подставьте её путь):
+
 ```sh
 mkdir -p ~/.config/systemd/user
-cp contrib/tune.service ~/.config/systemd/user/
+cp ~/.local/share/tune/contrib/tune.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now tune
 journalctl --user -u tune -f     # логи
 ```
 
-Если проект лежит не в `~/tune` — поправьте `WorkingDirectory` и `ExecStart`
-в `tune.service`. Остановить: `systemctl --user disable --now tune`.
+`tune.service` уже настроен на `~/.local/share/tune`. Если проект лежит
+в другом месте — поправьте `WorkingDirectory` и `ExecStart` в скопированном
+`tune.service`. Остановить: `systemctl --user disable --now tune`.
 
 ### Ярлык меню
 
 ```sh
-cp contrib/tune.desktop ~/.local/share/applications/
+cp ~/.local/share/tune/contrib/tune.desktop ~/.local/share/applications/
 ```
 
 Запускает браузер на <http://127.0.0.1:8787> (сервер при этом должен быть
@@ -165,9 +176,12 @@ git pull                                  # либо распакуйте нов
 
 ```sh
 rm ~/.local/bin/tune              # команда
+rm -rf ~/.local/share/tune        # сам проект (при установке одной командой)
 rm -rf ~/.config/tune             # ДАННЫЕ плеера: лайки, плейлисты, кэш (необратимо!)
-rm -rf <папка-проекта>            # сам проект
 ```
+
+Если проект распаковывали/клонировали вручную — удалите его папку вместо
+`~/.local/share/tune`.
 
 Если ставили сервис: `systemctl --user disable --now tune`, затем удалить
 `~/.config/systemd/user/tune.service` и `systemctl --user daemon-reload`.
