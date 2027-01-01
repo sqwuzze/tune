@@ -10,6 +10,12 @@
   - Arch: `sudo pacman -S python`
   - macOS: `brew install python`
   - Windows: [python.org](https://www.python.org/downloads/) (галочка «Add python.exe to PATH»)
+- **ffmpeg** — для SoundCloud-треков, которые отдают только HLS (плеер докачивает
+  их в кэш): Debian/Ubuntu `sudo apt install ffmpeg`, Fedora `sudo dnf install
+  ffmpeg`, Arch `sudo pacman -S ffmpeg`, macOS `brew install ffmpeg`. Без ffmpeg
+  такие треки не играют, но всё остальное (YouTube, прогрессивные треки
+  SoundCloud, Яндекс Музыка, локальные файлы) работает как обычно. `tune`
+  предупреждает при запуске, если ffmpeg не найден;
 - интернет — плеер ищет и стримит музыку с YouTube/SoundCloud/Яндекса;
 - ~50 МБ на окружение `.venv` + место на диске под кэш стримов (`~/.config/tune/cache`).
 
@@ -215,6 +221,17 @@ YouTube/Яндекс регулярно ломают API — лечится об
 
 Если и после обновления не играет — проверьте, что трек вообще есть на
 YouTube/SoundCloud (плеер умеет искать «живой аналог» мёртвого трека сам).
+
+### Не играет только SoundCloud / «не удалось получить поток» на треках SoundCloud
+
+Скорее всего, не установлен `ffmpeg`: HLS-only треки плеер докачивает в кэш,
+а это требует ffmpeg (при запуске `tune` об этом предупреждает). Установите его
+(команды — в разделе [«Что нужно»](#что-нужно)) и выполните `tune restart`.
+
+### Яндекс Музыка не работает / не просит войти
+
+- пакет не установлен: `.venv/bin/pip install -r requirements.txt` (без него
+  Яндекс Музыка просто недоступна — сервер при этом работает, ошибки не пишет);
 
 ### `Address already in use` / порт 8787 занят
 

@@ -7,10 +7,12 @@
 """
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -25,11 +27,14 @@ try:                       # опционально: метаданные и о�
 except ImportError:
     MutagenFile = None
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 
 HOST = os.getenv("TUNE_HOST", "127.0.0.1")   # TUNE_HOST=0.0.0.0 — доступ из локальной сети
-PORT = int(os.getenv("TUNE_PORT", "8787"))
-CONFIG_DIR = Path(os.getenv("TUNE_CONFIG", Path.home() / ".config" / "tune"))
+try:
+    PORT = int(os.getenv("TUNE_PORT", "8787"))
+except ValueError:
+    sys.exit("tune: TUNE_PORT должен быть числом (например, 8787)")
+CONFIG_DIR = Path(os.getenv("TUNE_CONFIG", str(Path.home() / ".config" / "tune"))).expanduser()
 PLAYLISTS_FILE = CONFIG_DIR / "playlists.json"
 LIKES_FILE = CONFIG_DIR / "likes.json"
 SETTINGS_FILE = CONFIG_DIR / "settings.json"
@@ -64,20 +69,22 @@ def _load_url_cache():
 
 def _save_url_cache():
     try:
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = URL_CACHE_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(URL_CACHE, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(URL_CACHE_FILE)
+        _save_atomic(URL_CACHE_FILE, URL_CACHE, indent=None)   # компактно, без отступов
     except Exception:
         pass
 
 def _find_ytdlp():
-    """yt-dlp: рядом со скриптом, из PATH, из bin/Scripts venv или из ~/.local/bin."""
+    """yt-dlp: сначала из venv, в котором запущен сервер (иначе системныйyt-dlp
+    из PATH затенял бы свежий), затем PATH, рядом со скриптом, из ~/.local/bin."""
+    name = "yt-dlp.exe" if os.name == "nt" else "yt-dlp"
+    bindir = "Scripts" if os.name == "nt" else "bin"
+    if sys.prefix != sys.base_prefix:                # работаем внутри venv
+        p = Path(sys.prefix) / bindir / name
+        if p.exists():
+            return str(p)
     found = shutil.which("yt-dlp")
     if found:
         return found
-    name = "yt-dlp.exe" if os.name == "nt" else "yt-dlp"
-    bindir = "Scripts" if os.name == "nt" else "bin"
     here = Path(__file__).resolve().parent
     for p in (here / name, Path(sys.prefix) / bindir / name, Path.home() / ".local/bin" / name):
         if p.exists():
@@ -103,11 +110,25 @@ def _load(path):
         return []
 
 
-def _save(path, data):
+def _save_atomic(path, data, indent=1):
+    """Атомарная запись JSON: уникальный tmp-файл + replace. Безопасно из нескольких
+    потоков (у каждого свой tmp; replace — атомарная операция файловой системы)."""
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(path)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=indent)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _save(path, data):
+    _save_atomic(path, data)
 
 
 _SETTINGS_CACHE = None          # настройки в памяти; файл читаем один раз
@@ -203,7 +224,7 @@ def add_history(tracks):
     if not tracks:
         return load_history()
     def key(t):
-        return t.get("id") or t.get("path") or t.get("title")
+        return play_key(t)          # как в статистике (тип:id): числовые id разных площадок не сталкиваются
     fresh = {key(t) for t in tracks}
     hist = [t for t in load_history() if key(t) not in fresh]
     now = time.time()
@@ -368,8 +389,13 @@ _ym = {"client": None, "login": None}
 
 
 def ym_client():
+    """Клиент Яндекс Музыки или None, если пакет yandex-music не установлен —
+    все вызывающие обязаны проверять None (пакет опциональный)."""
     if _ym["client"] is None:
-        from yandex_music import Client
+        try:
+            from yandex_music import Client
+        except ImportError:
+            return None
         token = None
         if YM_TOKEN_FILE.exists():
             token = json.loads(YM_TOKEN_FILE.read_text(encoding="utf-8")).get("token")
@@ -408,7 +434,12 @@ def _ym_fetch_account(token):
 def ym_login_start():
     if isinstance(_ym["login"], dict) and _ym["login"].get("state") == "pending":
         return                                   # вход уже идёт — второй поток не плодим
-    from yandex_music import Client
+    try:
+        from yandex_music import Client
+    except ImportError:
+        _ym["login"] = {"state": "error",
+                        "err": "пакет yandex-music не установлен (pip install yandex-music)"}
+        return
 
     c = Client()
 
@@ -457,7 +488,7 @@ def _ym_track(t):
 
 def ym_search(query, limit=15):
     c = ym_client()
-    if not c.token:
+    if c is None or not c.token:
         return None
     res = c.search(query, type_="track")
     results = (res.tracks.results if res and res.tracks else []) or []
@@ -536,7 +567,7 @@ def sc_related(track_id, limit=12):
 def ym_similar(track_id, limit=12):
     """Похожие треки Яндекс Музыки."""
     c = ym_client()
-    if not c.token:
+    if c is None or not c.token:
         return []
     try:
         sim = c.tracks_similar(track_id)
@@ -599,7 +630,6 @@ def build_wave(cap=50, seeds=None):
                 results.extend(f.result() or [])
             except Exception:
                 pass
-    import random
     out = dedupe_wave(results)
     random.shuffle(out)
     out = _spread_artists(out, per_artist=2)
@@ -729,7 +759,7 @@ def get_lyrics(track):
     try:
         if ttype == "ym" and tid:
             c = ym_client()
-            if c.token:
+            if c is not None and c.token:
                 for fmt in ("LRC", "TEXT"):
                     try:
                         tl = c.tracks_lyrics(tid, format_=fmt)
@@ -823,7 +853,7 @@ def _try(fn, default=None):
 def ym_find_artist(name, ym_id=None):
     """Ищем исполнителя в Яндексе: по готовому id или по совпадению имени."""
     c = ym_client()
-    if not c.token:
+    if c is None or not c.token:
         return None
     if ym_id and str(ym_id).isdigit():
         got = _try(lambda: c.artists([ym_id]))
@@ -845,10 +875,10 @@ def new_releases(months=6, cap=20):
     """Новинки от избранных артистов: direct-альбомы Яндекса, свежие сверху.
 
     months — за сколько месяцев отбирать; артисты ищутся по ym:id из избранного
-    или по имени. Без токена Яндекса — пустой список.
+    или по имени. Без токена Яндекса (или без пакета yandex-music) — пустой список.
     """
     c = ym_client()
-    if not c.token:
+    if c is None or not c.token:
         return []
     favs = [f for f in load_favorites() if f.get("kind") == "artist"][:10]
     if not favs:
@@ -993,6 +1023,8 @@ def sc_artist(name, limit=40):
 def _ym_artist_extras(a):
     """Популярные треки, альбомы и похожие исполнителя Яндекса."""
     c = ym_client()
+    if c is None:
+        return {"popular": [], "albums": [], "similar": []}
     prof = {"popular": [], "albums": [], "similar": []}
     with ThreadPoolExecutor(max_workers=3) as ex:
         f_tr = ex.submit(_try, lambda: c.artists_tracks(a.id, page_size=50))
@@ -1084,7 +1116,7 @@ def album_info(album_id):
     if hit and time.time() - hit[0] < CACHE_TTL:
         return hit[1]
     c = ym_client()
-    if not c.token:
+    if c is None or not c.token:
         return None
     al = c.albums_with_tracks(album_id)
     if not al:
@@ -1213,13 +1245,15 @@ def _prune_sc_cache(max_age_days=7):
 
 
 def _sc_resolve(video_url):
-    """SoundCloud: прогрессивный формат, иначе HLS-только — качаем в кэш на диск."""
+    """SoundCloud: прогрессивный формат, иначе HLS-только — качаем в кэш на диск (нужен ffmpeg)."""
     res = ytdlp(["-g", "-f", "bestaudio/best", video_url], timeout=45)
     if res.returncode == 0 and res.stdout.strip():
         cand = res.stdout.strip().splitlines()[0]
         if ".m3u8" not in cand:
             return cand                      # настоящий прогрессивный файл
     # HLS-only: браузер не ест .m3u8 — скачиваем файл и играем локально
+    if not shutil.which("ffmpeg"):
+        return None                          # без ffmpeg скачка не удалится — не мучаем yt-dlp
     SC_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     res = ytdlp(["-x", "--audio-format", "m4a", "--audio-quality", "0", "--no-playlist",
                  "-o", str(SC_CACHE_DIR / "%(id)s.%(ext)s"),
@@ -1227,14 +1261,11 @@ def _sc_resolve(video_url):
     path = None
     for line in reversed(res.stdout.strip().splitlines()):
         line = line.strip()
-        if line.startswith("/") and line.endswith(".m4a"):
+        if line.endswith(".m4a") and os.path.exists(line):   # путь yt-dlp; на Windows не начинается с /
             path = line
             break
-    if not path or not os.path.exists(path):
-        files = sorted(SC_CACHE_DIR.glob("*.m4a"), key=lambda f: f.stat().st_mtime, reverse=True)
-        path = str(files[0]) if files and res.returncode == 0 else None
     if not path:
-        return None
+        return None                          # без «самго свежего файла из кэша»: при гонках отдали бы чужой трек
     _prune_sc_cache()
     return "/api/cachefile?f=" + urllib.parse.quote(os.path.basename(path))
 
@@ -1406,6 +1437,15 @@ def safe_local_path(raw):
     return p if p.is_file() else None
 
 
+def _http_url(u):
+    """Принимем от пользователя только http/https-ссылки: yt-dlp умеет много протоколов
+    (в т.ч. локальные файлы), а сервер может слушать 0.0.0.0 — чужие протоколы в запросах не нужны."""
+    try:
+        return urllib.parse.urlparse(u).scheme in ("http", "https")
+    except ValueError:
+        return False
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -1423,7 +1463,14 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
     def _body(self):
-        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        if n <= 0:
+            return {}
+        if n > 16 * 1024 * 1024:              # 16 МБ — заведомо больше любого реального запроса
+            raise ValueError("тело запроса слишком большое")
         return json.loads(self.rfile.read(n) or b"{}")
 
     def do_GET(self):
@@ -1447,7 +1494,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(500, {"error": str(e)})
         elif u.path == "/api/ym/status":
             c = ym_client()
-            authed = bool(c.token)
+            authed = bool(c is not None and c.token)
             acc = ym_account()
             if authed and acc is None:
                 acc = _ym_fetch_account(c.token)       # токен сохранился до account — подтянуть имя
@@ -1463,6 +1510,8 @@ class Handler(BaseHTTPRequestHandler):
             self._ym_stream((q.get("id") or [""])[0])
         elif u.path == "/api/import":
             url = (q.get("url") or [""])[0].strip()
+            if url and not _http_url(url):
+                return self._json(400, {"error": "нужна ссылка http/https"})
             try:
                 self._json(200, import_playlist(url) if url else [])
             except Exception as e:
@@ -1555,6 +1604,8 @@ class Handler(BaseHTTPRequestHandler):
             })
         elif u.path == "/api/resolve":
             vurl = (q.get("v") or [""])[0]
+            if vurl and not _http_url(vurl):
+                return self._json(400, {"error": "нужна ссылка http/https"})
             title = (q.get("title") or [""])[0]
             artist = (q.get("artist") or [""])[0]
             refresh = (q.get("refresh") or ["0"])[0] == "1"
@@ -1562,14 +1613,16 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"url": url} if url else {"error": "не удалось получить поток"})
         elif u.path == "/api/warm":
             # префетч: прогреваем кэш следующего трека, не мешая основному потоку
-            threading.Thread(
-                target=lambda: resolve_audio(
-                    (q.get("v") or [""])[0],
-                    title=(q.get("title") or [""])[0],
-                    artist=(q.get("artist") or [""])[0],
-                ),
-                daemon=True,
-            ).start()
+            vurl = (q.get("v") or [""])[0]
+            if _http_url(vurl):
+                threading.Thread(
+                    target=lambda: resolve_audio(
+                        vurl,
+                        title=(q.get("title") or [""])[0],
+                        artist=(q.get("artist") or [""])[0],
+                    ),
+                    daemon=True,
+                ).start()
             self._json(200, {"ok": True})
         elif u.path == "/api/local":
             self._json(200, local_tracks())
@@ -1595,7 +1648,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, data, mime, extra={"Cache-Control": "max-age=86400"})
         elif u.path == "/api/playlists/export":
             name = (q.get("name") or [""])[0].strip()
-            pl = next((p for p in load_playlists() if p["name"] == name), None)
+            pl = next((p for p in load_playlists() if p.get("name") == name), None)
             if not pl:
                 return self._json(404, {"error": "нет такого плейлиста"})
             body = playlist_to_m3u(pl).encode("utf-8")
@@ -1614,7 +1667,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urllib.parse.urlparse(self.path)
-        data = self._body()
+        try:
+            data = self._body()
+        except Exception:
+            return self._json(400, {"error": "некорректный JSON в теле запроса"})
         if u.path == "/api/playlists/save":
             name = (data.get("name") or "").strip()
             if not name:
@@ -1622,7 +1678,7 @@ class Handler(BaseHTTPRequestHandler):
             tracks = data.get("tracks") or []
             pls = load_playlists()
             for i, pl in enumerate(pls):
-                if pl["name"] == name:
+                if pl.get("name") == name:
                     pls[i]["tracks"] = tracks
                     break
             else:
@@ -1701,6 +1757,8 @@ class Handler(BaseHTTPRequestHandler):
     def _ym_stream(self, track_id):
         try:
             c = ym_client()
+            if c is None:
+                return self._json(503, {"error": "пакет yandex-music не установлен"})
             tracks = c.tracks([int(track_id)])
             t = tracks[0] if isinstance(tracks, list) else tracks
             infos = t.get_download_info()
@@ -1723,14 +1781,26 @@ class Handler(BaseHTTPRequestHandler):
         code = 200
         rng = self.headers.get("Range")
         if rng and rng.startswith("bytes="):
+            spec = rng[6:].split(",")[0].strip()    # несколько диапазонов не поддерживаем — берём первый
             try:
-                a, b = rng[6:].split("-", 1)
-                start = int(a) if a else 0
-                end = int(b) if b else size - 1
-                code = 206
+                if spec.startswith("-"):             # bytes=-N: последние N байт (бывают у Safari)
+                    start = max(0, size - int(spec[1:]))
+                    end = size - 1
+                    code = 206
+                else:
+                    a, _, b = spec.partition("-")
+                    start = int(a) if a else 0
+                    end = int(b) if b else size - 1
+                    code = 206
             except ValueError:
                 pass
         end = min(end, size - 1)
+        if code == 206 and (start > end or start >= size):
+            self.send_response(416)                  # Range Not Satisfiable
+            self.send_header("Content-Range", f"bytes */{size}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         ctype = {
             ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".flac": "audio/flac",
             ".ogg": "audio/ogg", ".opus": "audio/opus", ".wav": "audio/wav",
@@ -1782,6 +1852,10 @@ def main():
     if not Path(YTDLP).exists():
         print(f"tune: yt-dlp не найден — установите (pip install yt-dlp) или скачайте с "
               f"https://github.com/yt-dlp/yt-dlp/releases")
+    if not shutil.which("ffmpeg"):
+        print("tune: ffmpeg не найден — HLS-треки SoundCloud (которые браузер не ест) не смогут")
+        print("tune: докачиваться в кэш. Установите: Debian/Ubuntu: sudo apt install ffmpeg · "
+              "Fedora: sudo dnf install ffmpeg · macOS: brew install ffmpeg")
     srv = Server((HOST, PORT), Handler)
     print(f"tune {__version__}: http://{HOST}:{PORT} (кэш стримов: {len(URL_CACHE)} записей)")
     if HOST in ("0.0.0.0", "::"):

@@ -125,6 +125,25 @@ def test_cachefile_traversal(server):
         assert e.code == 404
 
 
+def test_cachefile_range_requests(server):
+    tune.SC_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    (tune.SC_CACHE_DIR / "range.mp3").write_bytes(b"0123456789")
+
+    def get(rng):
+        req = urllib.request.Request(server + "/api/cachefile?f=range.mp3", headers={"Range": rng})
+        return urllib.request.urlopen(req, timeout=5)
+
+    r = get("bytes=2-5")
+    assert r.status == 206 and r.read() == b"2345"
+    r = get("bytes=-4")                       # suffix-range: последние 4 байта
+    assert r.status == 206 and r.read() == b"6789"
+    try:
+        get("bytes=99-100")                   # за пределами файла → 416, а не отрицательный Content-Length
+        assert False, "ожидался 416"
+    except urllib.error.HTTPError as e:
+        assert e.code == 416
+
+
 # ---------- M3U ----------
 
 def test_m3u_roundtrip():
@@ -153,6 +172,15 @@ def test_parse_m3u_ignores_comments_and_blanks():
 
 
 # ---------- статистика ----------
+
+def test_history_no_cross_platform_id_collision():
+    """Числовые id SoundCloud и Яндекса могут совпадать — история не должна их схлопывать."""
+    tune.add_history([{"id": "12345678", "type": "ym", "title": "YM track"}])
+    tune.add_history([{"id": "12345678", "type": "sc", "title": "SC track"}])
+    h = tune.load_history()
+    assert len(h) == 2
+    assert {t["title"] for t in h} == {"YM track", "SC track"}
+
 
 def test_plays_stats():
     tune.bump_plays([{"id": "stats1", "type": "yt", "title": "St", "artist": "AAA", "url": "u"}])
@@ -194,3 +222,21 @@ def test_ym_account_from_token_file():
     tune.YM_TOKEN_FILE.write_text(json.dumps({"token": "t", "account": {"login": "user1", "name": "User"}}))
     assert tune.ym_account() == {"login": "user1", "name": "User"}
     tune.YM_TOKEN_FILE.unlink()
+
+
+# ---------- валидация запросов ----------
+
+def test_resolve_rejects_non_http_urls(server):
+    for bad in ("file:///etc/passwd", "ftp://example.com/x"):
+        req = urllib.request.Request(server + "/api/resolve?v=" + urllib.parse.quote(bad))
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            assert False, f"принял ссылку со схемой {bad}"
+        except urllib.error.HTTPError as e:
+            assert e.code == 400
+    req = urllib.request.Request(server + "/api/import?url=" + urllib.parse.quote("file:///etc/passwd"))
+    try:
+        urllib.request.urlopen(req, timeout=5)
+        assert False, "import принял не-http ссылку"
+    except urllib.error.HTTPError as e:
+        assert e.code == 400

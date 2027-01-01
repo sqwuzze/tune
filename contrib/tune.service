@@ -12,8 +12,8 @@
 
 [Unit]
 Description=tune — локальный музыкальный плеер
-After=network-online.target
-Wants=network-online.target
+# network-online.target в user-сервисах не работает — при старте без сети yt-dlp
+# просто вернёт ошибку, а Restart=on-failure поднимет сервис при падениях.
 
 [Service]
 Type=simple

@@ -121,12 +121,23 @@ ensure_env() {
     echo "tune: ставлю yt-dlp ..."
     "$VPY" -m pip install --disable-pip-version-check -q yt-dlp \
       || die "не удалось установить yt-dlp."
+    echo "tune: ставлю опциональные пакеты (yandex-music, mutagen) ..."
+    "$VPY" -m pip install --disable-pip-version-check -q -r "$HERE/requirements.txt" \
+      || echo "tune: предупреждение — опциональные пакеты не встали (Яндекс Музыка, обложки). Плеер работает и без них."
+  fi
+  if ! command -v ffmpeg >/dev/null 2>&1; then
+    echo "tune: предупреждение — ffmpeg не найден: HLS-треки SoundCloud не смогут скачиваться в кэш." >&2
+    echo "tune: Debian/Ubuntu: sudo apt install ffmpeg · Fedora: sudo dnf install ffmpeg · Arch: sudo pacman -S ffmpeg · macOS: brew install ffmpeg" >&2
   fi
 }
 
 cmd_start() {
   ensure_env
   mkdir -p "$CONF"
+  # не даём логу расти бесконечно: больше 5 МБ — сдвигаем в server.log.1
+  if [ -f "$LOGFILE" ] && [ "$(wc -c <"$LOGFILE" 2>/dev/null || echo 0)" -gt 5242880 ]; then
+    mv -f "$LOGFILE" "$LOGFILE.1"
+  fi
   if server_up; then
     echo "tune: уже запущен: $URL"
     open_browser
