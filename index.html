@@ -520,7 +520,7 @@ document.addEventListener("keydown", e => {
   if(e.code === "Space"){ e.preventDefault(); if(audio.paused) audio.play().catch(()=>{}); else audio.pause(); }
   else if(e.code === "ArrowRight"){ e.preventDefault(); if(e.shiftKey && isFinite(audio.duration)) audio.currentTime = Math.min(audio.duration, audio.currentTime + 10); else next(); }
   else if(e.code === "ArrowLeft"){ e.preventDefault(); if(e.shiftKey) audio.currentTime = Math.max(0, audio.currentTime - 10); else prev(); }
-  else if(e.code === "KeyL"){ const t = queue[qi]; if(t){ toggleLike(t); if(waveMode) setWaveInfo(t); } }
+  else if(e.code === "KeyL"){ const t = queue[qi]; if(t) toggleLike(t); }
   else if(e.code === "KeyM"){ const m = !audio.muted; audio.muted = m; other.muted = m; status(m ? "звук выключен" : "звук включён"); }
   else if(e.code === "KeyS"){ toggleShuffle(); }
   else if(e.code === "KeyR"){ cycleRepeat(); }
@@ -560,10 +560,12 @@ async function toggleLike(t){
   if(!t.id){ status("этот трек нельзя лайкнуть"); return; }
   const k = likeKey(t);
   const i = liked.findIndex(x=>likeKey(x)===k);
-  if(i>=0){ liked.splice(i,1); likedIds.delete(k); } else { liked.push(t); likedIds.add(k); }
+  // пересобираем массив, а не мутируем на месте: liked может совпадать по ссылке со списком (curTracks) — splice сдвинул бы ему индексы
+  if(i>=0){ liked = liked.filter((x,ix)=>ix!==i); likedIds.delete(k); } else { liked = liked.concat([t]); likedIds.add(k); }
   await api("/api/likes/save", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(liked)});
   document.querySelectorAll(".tr").forEach(el => { const h = el.querySelector(".heart"); if(h) h.classList.toggle("on", likedIds.has(el.dataset.like)); });
   updateLikeBtn();
+  if(waveMode) setWaveInfo(queue[qi]);       // экран волны: состояние лайка текущего трека
 }
 function updateLikeBtn(){                    // сердечко в плеере = лайк текущего трека
   const t = queue[qi], b = $("#t-like");
@@ -608,7 +610,7 @@ function setWaveInfo(t){
   wl.classList.toggle("on", on);
 }
 $("#wave-artist").onclick = () => { const t = queue[qi]; if(t && t.artist) openArtist(firstArtist(t.artist)); };
-$("#wave-like").onclick = () => { const t = queue[qi]; if(t){ toggleLike(t); setWaveInfo(t); } };
+$("#wave-like").onclick = () => { const t = queue[qi]; if(t) toggleLike(t); };
 /* клик по «Моя волна»: уже построена — просто переключаемся, без пересборки */
 $("#nav-wave").onclick = () => {
   if(waveMode) return showWaveScreen(true);
@@ -768,6 +770,8 @@ async function playAt(list, i, opts){
     const t = list[i];
     list = shuffle(list.slice());
     i = Math.max(0, list.indexOf(t));
+  } else if(list !== queue){                // новый список — своя копия: queue не должен быть тем же массивом, что liked/результаты поиска, иначе toggleLike вырежет трек и из очереди
+    list = list.slice();
   }
   queue = list; qi = i;
   const t = list[i]; if(!t) return;
