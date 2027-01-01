@@ -816,3 +816,15 @@ def test_stream_serves_downloaded_file(server, dl_env, monkeypatch):
     req = urllib.request.Request(server + "/api/stream?v=" + urllib.parse.quote("https://youtu.be/ccccccccccc"))
     with urllib.request.urlopen(req, timeout=10) as r:
         assert r.read() == b"hello"
+
+
+def test_crossfade_setting_roundtrip(server):
+    """Настройка кроссфейда живёт на сервере: по умолчанию 0 (выключен), POST сохраняет, GET отдаёт."""
+    assert tune.DEFAULT_SETTINGS["crossfade"] == 0
+    st = json.loads(urllib.request.urlopen(server + "/api/settings", timeout=5).read())
+    assert st["crossfade"] == 0
+    req = urllib.request.Request(server + "/api/settings", data=json.dumps({"crossfade": 6}).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    assert json.loads(urllib.request.urlopen(req, timeout=5).read())["crossfade"] == 6
+    st = json.loads(urllib.request.urlopen(server + "/api/settings", timeout=5).read())
+    assert st["crossfade"] == 6

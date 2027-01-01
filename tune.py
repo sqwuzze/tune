@@ -5,6 +5,7 @@
 «Моя волна» — радио, накрученное из лайкнутых треков (RD-плейлисты).
 Скробблинг: Last.fm и ListenBrainz (по желанию, ключи — в настройках).
 Оффлайн: скачивание треков и плейлистов на диск (⬇ в списке треков).
+Кроссфейд между треками (настраивается в «Настройках»).
 Бэкенд: только стандартная библиотека.
 """
 import hashlib
@@ -33,7 +34,7 @@ try:                       # опционально: метаданные и о�
 except ImportError:
     MutagenFile = None
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 
 HOST = os.getenv("TUNE_HOST", "127.0.0.1")   # TUNE_HOST=0.0.0.0 — доступ из локальной сети
 try:
@@ -49,6 +50,7 @@ DEFAULT_SETTINGS = {
     "versions": "all",          # all | no_mods | only_mods
     "volume": 0.8,              # громкость запоминается между сессиями
     "pitch": False,             # True = сохранять высоту голоса (без slowed-эффекта)
+    "crossfade": 0,             # кроссфейд между треками в секундах; 0 — выключен (логика на фронте)
     "theme": "green",           # green | blue | pink — цветовая тема интерфейса
     "proxy": "",                # прокси для YouTube/SoundCloud: http://host:port или socks5://[user:pass@]host:port; пусто — выключен
     "lfm_key": "",              # Last.fm: ключ и секрет приложения (last.fm/api/account/create); пусто — скробблинг Last.fm выключен

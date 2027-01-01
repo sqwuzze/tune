@@ -100,6 +100,8 @@
   .set-row select{background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 10px; outline:none}
   .set-row input[type=text]{flex:1; min-width:240px; background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 10px; outline:none; font-size:13px}
   .set-row input[type=text]:focus{border-color:var(--accent)}
+  .set-row input[type=number]{width:64px; background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 8px; outline:none; font-size:13px}
+  .set-row input[type=number]:focus{border-color:var(--accent)}
   .set-note{color:var(--dim); font-size:12px; line-height:1.5}
   .set-btn{all:unset; cursor:pointer; background:var(--panel2); padding:8px 14px; border-radius:9px; color:var(--text); font-size:13px; display:inline-flex; align-items:center; gap:7px}
   .set-btn:hover{background:var(--line)}
@@ -428,7 +430,12 @@ function setTheme(name, persist){
   document.querySelectorAll(".theme-sw button").forEach(b => b.classList.toggle("on", b.dataset.theme === name));
   if(persist) saveSettings({theme: name});
 }
-const audio = new Audio();
+const elA = new Audio(), elB = new Audio();   // два плеера: кроссфейд подмешивает следующий трек на запасном
+let audio = elA;        // активный элемент — вся логика плеера работает с ним
+let other = elB;        // запасной: после кроссфейда становится активным
+let masterVol = 0.8;    // базовая громкость с ползунка; кроссфейд затухает вокруг неё
+let xfade = null;       // {from, to, ni, dur, phase, t0, timer} — состояние идущего кроссфейда
+let xfadeNo = null;     // ключ следующего трека, который не удалось подготовить — не повторяем до смены трека
 let queue = [], qi = -1, playlists = [], liked = [], curTracks = [], history = [];
 let src = "yt";
 let likedIds = new Set();
@@ -453,9 +460,11 @@ let origQueue = null;                    // исходный порядок оч
 function applyRate(){
   const m = MODES[modeIdx];
   const pitch = settings ? !!settings.pitch : false;
-  audio.playbackRate = m.rate;
-  audio.preservesPitch = pitch;
-  audio.webkitPreservesPitch = pitch;
+  [audio, other].forEach(el => {            // режим применяется и к активному, и к запасному плееру
+    el.playbackRate = m.rate;
+    el.preservesPitch = pitch;
+    el.webkitPreservesPitch = pitch;
+  });
   const btn = $("#rate");
   if(btn){
     btn.textContent = m.label;
@@ -505,7 +514,7 @@ document.addEventListener("keydown", e => {
   else if(e.code === "ArrowRight"){ e.preventDefault(); if(e.shiftKey && isFinite(audio.duration)) audio.currentTime = Math.min(audio.duration, audio.currentTime + 10); else next(); }
   else if(e.code === "ArrowLeft"){ e.preventDefault(); if(e.shiftKey) audio.currentTime = Math.max(0, audio.currentTime - 10); else prev(); }
   else if(e.code === "KeyL"){ const t = queue[qi]; if(t){ toggleLike(t); if(waveMode) setWaveInfo(t); } }
-  else if(e.code === "KeyM"){ audio.muted = !audio.muted; status(audio.muted ? "звук выключен" : "звук включён"); }
+  else if(e.code === "KeyM"){ const m = !audio.muted; audio.muted = m; other.muted = m; status(m ? "звук выключен" : "звук включён"); }
   else if(e.code === "KeyS"){ toggleShuffle(); }
   else if(e.code === "KeyR"){ cycleRepeat(); }
   else if(e.code === "KeyQ"){ toggleQueuePanel(); }
@@ -709,17 +718,15 @@ function renderLocal(list){
 
 /* ---------- воспроизведение ---------- */
 let pendingSeek = 0;                        // позиция для восстановления после перезагрузки
-async function playAt(list, i, opts){
-  opts = opts || {};
-  if(shuffleOn && list !== queue){          // новый список при шафле — тасуем, кликнутый трек сохраняем
-    const t = list[i];
-    list = shuffle(list.slice());
-    i = Math.max(0, list.indexOf(t));
-  }
-  queue = list; qi = i;
-  if(waveMode){ waveQueue = list; waveQi = i; }
-  const t = list[i]; if(!t) return;
-  const my = ++playToken;
+function directSrc(t){                      // src без резолва: локальный файл, оффлайн-загрузка, Яндекс Музыка
+  if(t.type === "local") return "/api/localfile?p=" + encodeURIComponent(t.path);
+  if(t.type === "dl") return "/api/downloads/file?f=" + encodeURIComponent(t.file);   // скачано оффлайн — играет с диска
+  if(t.type === "ym") return "/api/ym/stream?id=" + encodeURIComponent(t.id);
+  return null;
+}
+function showTrack(t, i){                   // трек становится «текущим»: позиция в очереди, UI плеера, Media Session
+  qi = i;
+  if(waveMode){ waveQueue = queue; waveQi = i; }
   currentKey = t.id || t.url || t.path || (t.title || t.name) + "#" + i;
   document.querySelectorAll(".tr").forEach(el => {
     const on = el.dataset.key === currentKey;
@@ -734,17 +741,28 @@ async function playAt(list, i, opts){
   if(waveMode) setWaveInfo(t);
   retryCount = 0;
   loggedKey = null;
-  pendingSeek = opts.seek || 0;
+  xfadeNo = null;
   applyRate();
   renderQueuePanel();
   if($("#lyr-panel").classList.contains("open")) loadLyricsForCurrent();   // новый трек — новый текст
-  if(t.type === "local"){
-    audio.src = "/api/localfile?p=" + encodeURIComponent(t.path);
-  } else if(t.type === "dl"){
-    audio.src = "/api/downloads/file?f=" + encodeURIComponent(t.file);   // скачано оффлайн — играет с диска
-  } else if(t.type === "ym"){
-    status("получаю поток…");
-    audio.src = "/api/ym/stream?id=" + encodeURIComponent(t.id);
+}
+async function playAt(list, i, opts){
+  opts = opts || {};
+  if(shuffleOn && list !== queue){          // новый список при шафле — тасуем, кликнутый трек сохраняем
+    const t = list[i];
+    list = shuffle(list.slice());
+    i = Math.max(0, list.indexOf(t));
+  }
+  queue = list; qi = i;
+  const t = list[i]; if(!t) return;
+  abortXfade();                             // новый трек — отменяем идущий кроссфейд
+  showTrack(t, i);
+  const my = ++playToken;
+  pendingSeek = opts.seek || 0;
+  const direct = directSrc(t);
+  if(direct){
+    if(t.type === "ym") status("получаю поток…");
+    audio.src = direct;
   } else {
     status(t.type === "sc" ? "soundcloud: первый раз качаю трек в кэш…" : "получаю поток…", t.type === "sc" ? 60000 : 3500);
     if(proxyOn()){
@@ -834,88 +852,97 @@ function prev(){
 $("#play").onclick = () => { if(audio.paused){ audio.play(); $("#play").classList.add("playing"); } else { audio.pause(); $("#play").classList.remove("playing"); } };
 $("#next").onclick = next; $("#prev").onclick = prev;
 $("#t-artist").onclick = () => { const t = queue[qi]; if(t && t.artist) openArtist(firstArtist(t.artist)); };
-audio.onended = () => {
-  if(sleepAfterTrack){                     // таймер сна «после трека»
-    sleepAfterTrack = false; $("#sleep").value = "0";
-    $("#play").classList.remove("playing");
-    status("таймер сна: трек закончился — на паузе");
-    return;
-  }
+function playNextFromEnded(){              // что играть, когда текущий трек закончился (без кроссфейда)
   if(repeatMode === 1){ audio.currentTime = 0; audio.play().catch(()=>{}); return; }
   if(waveMode) appendWave();
   else if(qi < queue.length-1) playAt(queue, qi+1);
   else if(repeatMode === 2 && queue.length) playAt(queue, 0);
-};
-audio.onerror = async () => {
-  const t = queue[qi];
-  if(!t) return;
-  if(retryCount >= 2) return skipBroken();         // два ретрая не помогли — пропускаем
-  retryCount++;
-  if(t.type === "local") return skipBroken();
-  if(t.type === "ym"){                             // прямая ссылка Яндекса живёт ~минуту
-    status("обновляю ссылку…");
-    audio.src = "/api/ym/stream?id=" + encodeURIComponent(t.id) + "&t=" + Date.now();
-    audio.play().catch(()=>{});
-    return;
-  }
-  status("обновляю ссылку на трек…");              // ссылка googlevideo протухла
-  if(proxyOn()){
-    audio.src = streamSrc(t, true);                // бэкенд перережет ссылку (через прокси) и отдаст поток сам
-    audio.play().catch(()=>{});
-    return;
-  }
-  try{
-    const r = await api("/api/resolve?v=" + encodeURIComponent(t.url || "") +
-      "&title=" + encodeURIComponent(t.title || "") + "&artist=" + encodeURIComponent(t.artist || "") + "&refresh=1");
-    if(r.url){ audio.src = r.url; audio.play().catch(()=>{}); }
-    else skipBroken();
-  }catch{ skipBroken(); }
-};
-audio.onplay  = () => { $("#play").classList.add("playing"); applyRate(); if("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; };
-audio.oncanplay = () => {
-  applyRate();                             // новый трек загрузился — режим slowed/sped up применяется заново
-  if(pendingSeek > 0){                     // восстанавливаем позицию после перезагрузки страницы
-    try{ audio.currentTime = Math.min(pendingSeek, Math.max(0, (audio.duration || pendingSeek) - 1)); }catch{}
-    pendingSeek = 0;
-  }
-};
-audio.onpause = () => { $("#play").classList.remove("playing"); savePlayer(); if("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; };
-audio.onplaying = () => {                 // трек реально заиграл — пишем в историю и «сейчас играет» в скробблинг
-  const t = queue[qi];
-  if(!t) return;
-  if(loggedKey !== currentKey){
-    loggedKey = currentKey;
-    api("/api/history/add", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify([t])})
-      .then(h => { if(Array.isArray(h)) history = h; });
-  }
-  if(scrobKey !== currentKey){            // новый трек — старые скробблы забываем, шлём now playing один раз
-    scrobKey = currentKey;
-    scrobbledKey = null;
-    scrobStartedAt = Date.now() / 1000;
-    scrobTrack(t, true);
-  }
-};
-audio.ontimeupdate = () => {
-  if(seeking) return;
-  $("#cur").textContent = fmt(audio.currentTime);
-  $("#dur").textContent = fmt(audio.duration);
-  if(audio.duration) $("#seekbar").value = audio.currentTime / audio.duration * 100;
-  fillRange($("#seekbar"));
-  if($("#lyr-panel").classList.contains("open")) highlightLrc(false);   // строка текста под текущую позицию
-  // правило Last.fm: прослушивание отправляется на 50% трека или через 30 секунд — что раньше
-  if(scrobKey === currentKey && scrobbledKey !== currentKey && !audio.paused){
-    const d = audio.duration || 0;
-    if(audio.currentTime >= (d > 0 ? Math.min(d / 2, 30) : 30)){
-      scrobbledKey = currentKey;
-      scrobTrack(queue[qi], false);
+}
+/* обработчики привязаны к обоим плеерам, но реагируют только когда элемент — активный (иначе guard) */
+function bindPlayer(el){
+  el.onended = () => {
+    if(el !== audio) return;
+    if(sleepAfterTrack){                     // таймер сна «после трека»
+      if(xfade) abortXfade();                // трек должен закончиться — кроссфейд отменяем
+      sleepAfterTrack = false; $("#sleep").value = "0";
+      $("#play").classList.remove("playing");
+      status("таймер сна: трек закончился — на паузе");
+      return;
     }
-  }
-};
+    if(xfade){ finishXfade(); return; }      // кроссфейд не успел закончиться — переключаемся сразу
+    playNextFromEnded();
+  };
+  el.onerror = async () => {
+    if(el !== audio){ abortXfade(); return; }     // запасной плеер сломался при фейде — отменяем кроссфейд
+    const t = queue[qi];
+    if(!t) return;
+    if(retryCount >= 2) return skipBroken();         // два ретрая не помогли — пропускаем
+    retryCount++;
+    if(t.type === "local") return skipBroken();
+    if(t.type === "ym"){                             // прямая ссылка Яндекса живёт ~минуту
+      status("обновляю ссылку…");
+      audio.src = "/api/ym/stream?id=" + encodeURIComponent(t.id) + "&t=" + Date.now();
+      audio.play().catch(()=>{});
+      return;
+    }
+    status("обновляю ссылку на трек…");              // ссылка googlevideo протухла
+    if(proxyOn()){
+      audio.src = streamSrc(t, true);                // бэкенд перережет ссылку (через прокси) и отдаст поток сам
+      audio.play().catch(()=>{});
+      return;
+    }
+    try{
+      const r = await api("/api/resolve?v=" + encodeURIComponent(t.url || "") +
+        "&title=" + encodeURIComponent(t.title || "") + "&artist=" + encodeURIComponent(t.artist || "") + "&refresh=1");
+      if(r.url){ audio.src = r.url; audio.play().catch(()=>{}); }
+      else skipBroken();
+    }catch{ skipBroken(); }
+  };
+  el.onplay  = () => {
+    if(el !== audio) return;
+    $("#play").classList.add("playing"); applyRate();
+    if("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
+  };
+  el.oncanplay = () => {
+    if(el !== audio) return;
+    applyRate();                             // новый трек загрузился — режим slowed/sped up применяется заново
+    if(pendingSeek > 0){                     // восстанавливаем позицию после перезагрузки страницы
+      try{ audio.currentTime = Math.min(pendingSeek, Math.max(0, (audio.duration || pendingSeek) - 1)); }catch{}
+      pendingSeek = 0;
+    }
+  };
+  el.onpause = () => {
+    if(el !== audio) return;
+    if(xfade) abortXfade();                  // пауза во время кроссфейда — отменяем плавный переход
+    $("#play").classList.remove("playing"); savePlayer();
+    if("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
+  };
+  el.onplaying = () => { if(el !== audio) return; trackStarted(); };
+  el.ontimeupdate = () => {
+    if(el !== audio) return;
+    if(seeking) return;
+    $("#cur").textContent = fmt(audio.currentTime);
+    $("#dur").textContent = fmt(audio.duration);
+    if(audio.duration) $("#seekbar").value = audio.currentTime / audio.duration * 100;
+    fillRange($("#seekbar"));
+    if($("#lyr-panel").classList.contains("open")) highlightLrc(false);   // строка текста под текущую позицию
+    // правило Last.fm: прослушивание отправляется на 50% трека или через 30 секунд — что раньше
+    if(scrobKey === currentKey && scrobbledKey !== currentKey && !audio.paused){
+      const d = audio.duration || 0;
+      if(audio.currentTime >= (d > 0 ? Math.min(d / 2, 30) : 30)){
+        scrobbledKey = currentKey;
+        scrobTrack(queue[qi], false);
+      }
+    }
+    maybeStartXfade();                       // не пора ли подмешивать следующий трек?
+  };
+}
+bindPlayer(audio); bindPlayer(other);
 $("#seekbar").oninput = () => { seeking = true; };
 $("#seekbar").onchange = e => { if(audio.duration) audio.currentTime = e.target.value/100*audio.duration; seeking = false; savePlayer(); };
-$("#vol").oninput = e => { audio.volume = e.target.value/100; fillRange(e.target); };
+$("#vol").oninput = e => { masterVol = e.target.value/100; if(!xfade) audio.volume = masterVol; fillRange(e.target); };
 $("#vol").onchange = e => saveSettings({volume: e.target.value/100});   // громкость запоминается
-audio.volume = .8;
+audio.volume = masterVol; other.volume = masterVol;
 
 /* ---------- скробблинг: Last.fm + ListenBrainz (настраивается в «Настройках»; без настройки — ничего) ---------- */
 let scrobEnabled = false;        // настроен ли хоть один сервис — проверяется при загрузке и после настроек
@@ -930,6 +957,127 @@ function scrobTrack(t, nowPlaying){
     timestamp: Math.floor(scrobStartedAt), nowPlaying: !!nowPlaying};
   if(t.album) body.album = t.album;
   api("/api/scrobble", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)}).catch(()=>{});
+}
+function trackStarted(){                  // трек реально заиграл — пишем в историю и «сейчас играет» в скробблинг
+  const t = queue[qi];
+  if(!t) return;
+  if(loggedKey !== currentKey){
+    loggedKey = currentKey;
+    api("/api/history/add", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify([t])})
+      .then(h => { if(Array.isArray(h)) history = h; });
+  }
+  if(scrobKey !== currentKey){            // новый трек — старые скробблы забываем, шлём now playing один раз
+    scrobKey = currentKey;
+    scrobbledKey = null;
+    scrobStartedAt = Date.now() / 1000;
+    scrobTrack(t, true);
+  }
+}
+
+/* ---------- кроссфейд: плавный переход на следующий трек (Настройки → «Воспроизведение») ----------
+   Следующий трек заранее грузится на запасном плеере (тихо, с паузы); за XFADE_PREP секунд до конца
+   текущего начинается подготовка, а за sec секунд — плавное перетекание громкости. По окончании
+   плееры меняются местами: следующий трек становится активным. */
+const XFADE_PREP = 6;                     // за сколько секунд до фейда начать готовить следующий трек
+function xfadeSec(){ return settings ? Math.max(0, +settings.crossfade || 0) : 0; }
+function fadeGain(p){ p = Math.min(1, Math.max(0, p)); return p * p * (3 - 2 * p); }   // плавная кривая затухания
+const xfadeKey = i => { const t = queue[i]; return i + ":" + ((t && (t.id || t.url || t.path)) || ""); };
+function maybeStartXfade(){               // вызывается из ontimeupdate активного плеера
+  const sec = xfadeSec();
+  const d = audio.duration;
+  const left = isFinite(d) && d > 0 ? d - audio.currentTime : Infinity;
+  if(sec <= 0 || sleepAfterTrack || repeatMode === 1 || waveMode){
+    if(xfade) abortXfade();               // условия изменились — отменяем идущий переход
+    return;
+  }
+  if(xfade){                              // уже готовим или затекаем: начинаем фейд вовремя
+    if(xfadeKey(xfade.ni) !== xfade.key){ abortXfade(); return; }   // очередь изменилась — отменяем переход
+    if(xfade.phase !== "prep" || xfade.to.readyState < 3 || left > sec) return;
+    beginXfadeRamp();
+    return;
+  }
+  if(left > sec + XFADE_PREP) return;     // ещё рано
+  let ni = -1;
+  if(qi < queue.length - 1) ni = qi + 1;
+  else if(repeatMode === 2 && queue.length) ni = 0;
+  if(ni < 0 || xfadeNo === xfadeKey(ni)) return;
+  startXfade(ni);
+}
+async function startXfade(ni){
+  if(xfade) return;
+  const sec = xfadeSec();
+  const t = queue[ni];
+  if(!t || sec <= 0) return;
+  const from = audio, to = other;
+  const my = playToken;                      // если пользователь кликнет другой трек — отстанем
+  xfade = {from, to, ni, dur: sec, phase: "prep", t0: 0, timer: null, key: xfadeKey(ni)};
+  let src = directSrc(t);
+  if(!src){
+    if(proxyOn()) src = streamSrc(t);     // при прокси бэкенд сам резолвит и стримит трек
+    else {
+      try{
+        const r = await api("/api/resolve?v=" + encodeURIComponent(t.url || "") +
+          "&title=" + encodeURIComponent(t.title || "") + "&artist=" + encodeURIComponent(t.artist || ""));
+        src = r && r.url ? r.url : null;
+      }catch{ src = null; }
+    }
+  }
+  if(!xfade || xfade.from !== from || my !== playToken) return;   // пока резолвили, трек сменился
+  if(!src){ xfadeNo = xfadeKey(ni); xfade = null; return; }
+  to.src = src;                            // грузим следующий трек на запасном плеере: тихо и на паузе
+  to.playbackRate = MODES[modeIdx].rate;
+  const pitch = settings ? !!settings.pitch : false;
+  to.preservesPitch = pitch;
+  to.webkitPreservesPitch = pitch;
+  to.volume = 0;
+}
+function beginXfadeRamp(){
+  const x = xfade;
+  if(!x || x.phase !== "prep") return;
+  x.phase = "fade";
+  x.t0 = performance.now();
+  x.timer = setInterval(xfadeTick, 50);
+  x.to.play().catch(()=>{});               // если не получится — onerror/ended разберутся
+}
+function xfadeTick(){
+  const x = xfade;
+  if(!x || x.phase !== "fade") return;
+  const p = Math.min(1, (performance.now() - x.t0) / (x.dur * 1000));
+  const g = fadeGain(p);
+  x.from.volume = masterVol * (1 - g);
+  x.to.volume = masterVol * g;
+  if(p >= 1 || x.from.ended) finishXfade();   // трек кончился раньше — переключаемся сразу
+}
+function finishXfade(){
+  const x = xfade;
+  if(!x) return;
+  if(xfadeKey(x.ni) !== x.key){          // очередь успела измениться — отменяем и играем как обычно
+    abortXfade();
+    playNextFromEnded();
+    return;
+  }
+  xfade = null;
+  clearInterval(x.timer);
+  const from = x.from, to = x.to;
+  audio = to; other = from;                // меняем плееры местами: следующий трек становится активным
+  to.volume = masterVol;
+  from.volume = 0;
+  from.pause();                            // его onpause игнорируется: el !== audio
+  if(to.paused) to.play().catch(()=>{});   // если воспроизведение прервалось — запускаем заново
+  const t = queue[x.ni];
+  if(t) showTrack(t, x.ni);
+  trackStarted();                          // история и «сейчас играет» — для нового трека
+  savePlayer();
+  prefetchNext();
+}
+function abortXfade(){
+  if(!xfade) return;
+  const x = xfade;
+  xfade = null;
+  clearInterval(x.timer);
+  x.to.pause();
+  x.to.volume = masterVol;
+  x.from.volume = masterVol;
 }
 
 /* ---------- оффлайн-загрузки: скачивание треков и плейлистов на диск ---------- */
@@ -1313,6 +1461,7 @@ async function renderSettings(){
   const p = st.wave_platforms;
   const acc = yms.account || {};
   const who = yms.authed ? (acc.name || acc.login || "пользователь Яндекс") : "";
+  const xfSec = Math.max(0, Math.min(12, Math.round(+st.crossfade || 0)));
   $("#tracks").innerHTML = `
     <div class="set">
       <div class="set-sec">
@@ -1381,7 +1530,9 @@ async function renderSettings(){
       <div class="set-sec">
         <div class="set-h">${ic("play")}Воспроизведение</div>
         <div class="set-row"><label><input type="checkbox" id="set-pitch" ${st.pitch ? "checked" : ""}> сохранять высоту голоса (без slowed/nightcore-эффекта)</label></div>
+        <div class="set-row">Кроссфейд между треками: <input type="number" id="set-xfade" min="0" max="12" step="1" value="${xfSec}"> сек (0 — выключен)</div>
         <div class="set-note">Кнопка в плеере переключает режимы: orig → slowed → sped up. Режим держится при смене треков и сбрасывается на orig при обновлении страницы; громкость запоминается. Без галочки тон меняется вместе со скоростью — как в настоящих slowed-версиях.
+          <br><br>Кроссфейд — плавный переход: следующий трек подмешивается за указанное число секунд до конца текущего. В волне, при повторе одного трека и с таймером сна «после трека» не работает.
           <br><br>Горячие клавиши: <b>Space</b> — плей/пауза · <b>← / →</b> — трек назад/вперёд · <b>Shift+←/→</b> — перемотка ±10 c · <b>L</b> — лайк · <b>M</b> — звук · <b>S</b> — шафл · <b>R</b> — повтор · <b>Q</b> — очередь · <b>T</b> — текст песни. Работает и Media Session: клавиши наушников и управление из уведомления Linux.</div>
       </div>
       <div class="set-sec">
@@ -1408,6 +1559,12 @@ async function renderSettings(){
     b.onclick = () => { setTheme(b.dataset.theme, true); status("тема: " + ({green: "зелёная", blue: "синяя", pink: "розовая"})[b.dataset.theme]); };
   });
   $("#set-pitch").onchange = e => saveSettings({pitch: e.target.checked}).then(applyRate);
+  const xfIn = $("#set-xfade");
+  if(xfIn) xfIn.onchange = () => {
+    const v = Math.max(0, Math.min(12, Math.round(+xfIn.value || 0)));
+    xfIn.value = v;
+    saveSettings({crossfade: v}).then(() => status(v ? "кроссфейд: " + v + " сек" : "кроссфейд выключен"));
+  };
   const ymIn = $("#ym-in");
   if(ymIn) ymIn.onclick = () => ymLoginBox($("#ym-sec"), () => {
     status("вход в Яндекс Музыку выполнен");
@@ -1814,7 +1971,8 @@ api("/api/settings").then(st => {
   modeIdx = 0;                       // при обновлении страницы режим сбрасывается на orig
   applyRate();
   const v = typeof st.volume === "number" ? Math.min(1, Math.max(0, st.volume)) : 0.8;
-  audio.volume = v;                  // громкость — единственное, что запоминается
+  masterVol = v;
+  audio.volume = v; other.volume = v;      // громкость — единственное, что запоминается
   $("#vol").value = Math.round(v * 100);
   fillRange($("#vol"));
 });
