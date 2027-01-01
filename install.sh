@@ -18,6 +18,7 @@ INSTALL_DIR="${TUNE_INSTALL_DIR:-$HOME/.local/share/tune}"
 
 # --- откуда ставим: из папки проекта (если рядом лежит проект) или клон ---
 SCRIPT_DIR=""
+# shellcheck disable=SC1007   # CPATH= перед cd — намеренно: гасим унаследованный CDPATH
 case "$0" in
   *install.sh) SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)" || SCRIPT_DIR="" ;;
 esac
@@ -71,6 +72,7 @@ case ":$PATH:" in
     echo "" >&2
     echo "tune: внимание — $BIN не в PATH." >&2
     echo "tune: для bash/zsh добавьте строку в ~/.profile и перезапустите терминал:" >&2
+    # shellcheck disable=SC2016   # печатаем буквальную строку-подсказку для пользователя, а не раскрываем $HOME
     echo '    export PATH="$HOME/.local/bin:$PATH"' >&2
     echo "tune: для fish: fish_add_path $BIN" >&2
     ;;

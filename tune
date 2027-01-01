@@ -82,6 +82,7 @@ open_browser() {
     return
   fi
   if [ -n "${BROWSER:-}" ] && command -v "${BROWSER%% *}" >/dev/null 2>&1; then
+    # shellcheck disable=SC2086   # BROWSER может содержать аргументы («firefox -new-window») — намеренно без кавычек
     nohup $BROWSER "$URL" >/dev/null 2>&1 &
     return
   fi
@@ -144,10 +145,10 @@ cmd_start() {
     return
   fi
   nohup "$VPY" -u "$HERE/tune.py" >>"$LOGFILE" 2>&1 </dev/null &
-  local pid=$! i ok=0
+  local pid=$! ok=0
   echo "$pid" > "$PIDFILE"
   echo "tune: поднимаю сервер (лог: $LOGFILE) ..."
-  for i in $(seq 1 40); do
+  for _ in $(seq 1 40); do
     if server_up; then ok=1; break; fi
     if ! kill -0 "$pid" 2>/dev/null; then
       rm -f "$PIDFILE"
@@ -171,10 +172,10 @@ cmd_start() {
 }
 
 cmd_stop() {
-  local pid i
+  local pid
   if pid="$(server_pid)"; then
     kill "$pid" 2>/dev/null || true
-    for i in 1 2 3 4 5 6 7 8 9 10; do
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
       kill -0 "$pid" 2>/dev/null || break
       sleep 0.2
     done
