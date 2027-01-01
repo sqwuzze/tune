@@ -43,7 +43,7 @@ DEFAULT_SETTINGS = {
     "versions": "all",          # all | no_mods | only_mods
     "volume": 0.8,              # громкость запоминается между сессиями
     "pitch": False,             # True = сохранять высоту голоса (без slowed-эффекта)
-    "theme": "green",           # green | blue — цветовая тема интерфейса
+    "theme": "green",           # green | blue | pink — цветовая тема интерфейса
 }
 PLAYER_FILE = CONFIG_DIR / "player.json"
 MUSIC_DIR = Path(os.getenv("TUNE_MUSIC", Path.home() / "Music")).expanduser()
