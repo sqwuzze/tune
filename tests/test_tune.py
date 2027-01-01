@@ -6,12 +6,14 @@
 import os
 import sys
 import json
+import socket
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -240,3 +242,262 @@ def test_resolve_rejects_non_http_urls(server):
         assert False, "import принял не-http ссылку"
     except urllib.error.HTTPError as e:
         assert e.code == 400
+
+
+# ---------- прокси (обход для YouTube/SoundCloud) ----------
+
+def _set_proxy(value):
+    tune.save_settings({**tune.load_settings(), "proxy": value})
+
+
+class _BytesHandler(BaseHTTPRequestHandler):
+    """Мок-апстрим для /api/stream: известные байты, поддержка Range."""
+    payload = bytes(range(256)) * 2          # 512 байт
+    seen_ranges = []
+
+    def do_GET(self):
+        rng = self.headers.get("Range")
+        _BytesHandler.seen_ranges.append(rng)
+        if rng and rng.startswith("bytes="):
+            a, _, b = rng[6:].partition("-")
+            start = int(a) if a else 0
+            end = int(b) if b else len(self.payload) - 1
+            body = self.payload[start:end + 1]
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(self.payload)}")
+        else:
+            body = self.payload
+            self.send_response(200)
+        self.send_header("Content-Type", "audio/mp4")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def _start_http(handler):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def test_ytdlp_cmd_proxy():
+    _set_proxy("http://127.0.0.1:10809")
+    try:
+        cmd = tune._ytdlp_cmd(["-g", "https://youtu.be/x"])
+        assert cmd[0] == tune.YTDLP
+        assert cmd[1:3] == ["--proxy", "http://127.0.0.1:10809"]
+        assert cmd[-1] == "https://youtu.be/x"
+    finally:
+        _set_proxy("")
+    assert "--proxy" not in tune._ytdlp_cmd(["-g", "x"])        # пусто — прокси нет
+
+
+def test_proxy_setting_roundtrip_and_cache_reset(server):
+    def post(patch):
+        req = urllib.request.Request(server + "/api/settings", data=json.dumps(patch).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        return json.loads(urllib.request.urlopen(req, timeout=5).read())
+
+    try:
+        assert post({"proxy": "socks5://127.0.0.1:10808"})["proxy"] == "socks5://127.0.0.1:10808"
+        assert tune.get_proxy() == "socks5://127.0.0.1:10808"
+        # смена прокси сбрасывает кэш ссылок: googlevideo привязывает ссылки к IP получившего клиента
+        with tune._cache_lock:
+            tune.URL_CACHE["testkey"] = [time.time(), "https://x.googlevideo.com/y"]
+        post({"proxy": ""})
+        with tune._cache_lock:
+            assert "testkey" not in tune.URL_CACHE
+        # без смены прокси кэш сохраняется
+        with tune._cache_lock:
+            tune.URL_CACHE["testkey2"] = [time.time(), "https://x.googlevideo.com/z"]
+        post({"versions": "all"})
+        with tune._cache_lock:
+            assert "testkey2" in tune.URL_CACHE
+            tune.URL_CACHE.pop("testkey2", None)
+    finally:
+        _set_proxy("")
+
+
+def test_socks5_connect_with_auth():
+    """Рукопожатие SOCKS5: выбор метода user/pass, под-рукопожатие логин/пароль, CONNECT с доменом."""
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    seen = {}
+
+    def serve():
+        conn, _ = srv.accept()
+        try:
+            ver, nmethods = tune._socks5_recv(conn, 2)
+            seen["methods"] = tune._socks5_recv(conn, nmethods)
+            if b"\x02" in seen["methods"]:
+                conn.sendall(b"\x05\x02")                          # выбираем user/pass
+                assert tune._socks5_recv(conn, 1) == b"\x01"       # версия под-рукопожатия
+                ulen = tune._socks5_recv(conn, 1)[0]
+                seen["user"] = tune._socks5_recv(conn, ulen)
+                plen = tune._socks5_recv(conn, 1)[0]
+                seen["password"] = tune._socks5_recv(conn, plen)
+                conn.sendall(b"\x01\x00")                          # авторизация принята
+            else:
+                conn.sendall(b"\x05\x00")
+            ver, cmd, _, atyp = tune._socks5_recv(conn, 4)
+            seen["cmd"], seen["atyp"] = cmd, atyp
+            dlen = tune._socks5_recv(conn, 1)[0]
+            seen["host"] = tune._socks5_recv(conn, dlen)
+            hi, lo = tune._socks5_recv(conn, 2)
+            seen["port"] = (hi << 8) | lo
+            conn.sendall(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x50")   # OK, bound 127.0.0.1:80
+        finally:
+            conn.close()
+
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    s = tune._socks5_connect("127.0.0.1", srv.getsockname()[1], "audio-ec.scdn.co", 443,
+                             user="user1", password="pass1", timeout=5)
+    s.close()
+    t.join(timeout=5)
+    srv.close()
+    assert seen["methods"] == b"\x00\x02"
+    assert seen["user"] == b"user1" and seen["password"] == b"pass1"
+    assert seen["cmd"] == 1 and seen["atyp"] == 3                  # CONNECT, домен (DNS резолвит прокси)
+    assert seen["host"] == b"audio-ec.scdn.co" and seen["port"] == 443
+
+
+def _fake_socks5_relay():
+    """Фейковый SOCKS5-прокси: после рукопожатия двусторонне ретранслирует в цель. Возвращает порт."""
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(5)
+
+    def relay_one(conn):
+        try:
+            ver, nmethods = tune._socks5_recv(conn, 2)
+            tune._socks5_recv(conn, nmethods)
+            conn.sendall(b"\x05\x00")                              # без авторизации
+            ver, cmd, _, atyp = tune._socks5_recv(conn, 4)
+            if atyp == 3:
+                dlen = tune._socks5_recv(conn, 1)[0]
+                host = tune._socks5_recv(conn, dlen).decode()
+            elif atyp == 1:
+                host = socket.inet_ntoa(tune._socks5_recv(conn, 4))
+            else:
+                raise OSError("неподдерживаемый ATYP")
+            hi, lo = tune._socks5_recv(conn, 2)
+            up = socket.create_connection((host, (hi << 8) | lo), timeout=5)
+            conn.sendall(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x50")
+
+            def pump(a, b):
+                try:
+                    while True:
+                        chunk = a.recv(65536)
+                        if not chunk:
+                            break
+                        b.sendall(chunk)
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        b.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+
+            threading.Thread(target=pump, args=(conn, up), daemon=True).start()
+            pump(up, conn)
+            conn.close()
+            up.close()
+        except Exception:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def run():
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=relay_one, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=run, daemon=True).start()
+    return srv.getsockname()[1]
+
+
+def test_open_url_through_socks5_tunnel():
+    """Полный путь: настройка прокси → _open_url → SOCKS5-туннель → апстрим."""
+    up = _start_http(_BytesHandler)
+    socks_port = _fake_socks5_relay()
+    _set_proxy(f"socks5://127.0.0.1:{socks_port}")
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{up.server_address[1]}/track")
+        with tune._open_url(req, timeout=10) as r:
+            assert r.read() == _BytesHandler.payload
+    finally:
+        _set_proxy("")
+        up.shutdown()
+
+
+def test_stream_range_passthrough(server, monkeypatch):
+    """/api/stream: Range пробрасывается на апстрим, 206 и Content-Range ретранслируются."""
+    up = _start_http(_BytesHandler)
+    _BytesHandler.seen_ranges = []
+    monkeypatch.setattr(tune, "resolve_audio",
+                        lambda *a, **k: f"http://127.0.0.1:{up.server_address[1]}/s.mp4")
+    monkeypatch.setattr(tune.Handler, "_STREAM_HOSTS", (*tune.Handler._STREAM_HOSTS, "127.0.0.1"))
+    try:
+        req = urllib.request.Request(
+            server + "/api/stream?v=" + urllib.parse.quote("https://www.youtube.com/watch?v=aaaaaaaaaaa"),
+            headers={"Range": "bytes=10-19"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            assert r.status == 206
+            assert r.read() == _BytesHandler.payload[10:20]
+            assert r.headers.get("Content-Range") == f"bytes 10-19/{len(_BytesHandler.payload)}"
+        assert _BytesHandler.seen_ranges == ["bytes=10-19"]        # Range дошёл до апстрима
+    finally:
+        up.shutdown()
+
+
+def test_stream_full_and_guards(server, monkeypatch):
+    """/api/stream: без ссылки — 400; без Range — полный 200; чужой хост — 403 (защита от SSRF)."""
+    up = _start_http(_BytesHandler)
+    _BytesHandler.seen_ranges = []
+    monkeypatch.setattr(tune, "resolve_audio",
+                        lambda *a, **k: f"http://127.0.0.1:{up.server_address[1]}/s.mp4")
+    monkeypatch.setattr(tune.Handler, "_STREAM_HOSTS", (*tune.Handler._STREAM_HOSTS, "127.0.0.1"))
+    try:
+        try:
+            urllib.request.urlopen(server + "/api/stream", timeout=5)
+            assert False, "принял стрим без ссылки"
+        except urllib.error.HTTPError as e:
+            assert e.code == 400
+        req = urllib.request.Request(server + "/api/stream?v=" + urllib.parse.quote("https://youtu.be/bbbbbbbbbbb"))
+        with urllib.request.urlopen(req, timeout=10) as r:
+            assert r.status == 200
+            assert r.read() == _BytesHandler.payload
+        monkeypatch.setattr(tune, "resolve_audio", lambda *a, **k: "http://evil.example.com/x.mp4")
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            assert False, "стримнул с неизвестного хоста"
+        except urllib.error.HTTPError as e:
+            assert e.code == 403
+    finally:
+        up.shutdown()
+
+
+def test_stream_cachefile(server, monkeypatch):
+    """/api/stream: если SoundCloud уже скачан в кэш — отдаётся локальный файл."""
+    tune.SC_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    f = tune.SC_CACHE_DIR / "test-stream.m4a"
+    f.write_bytes(b"abcde")
+    monkeypatch.setattr(tune, "resolve_audio", lambda *a, **k: "/api/cachefile?f=test-stream.m4a")
+    try:
+        req = urllib.request.Request(server + "/api/stream?v=" + urllib.parse.quote("https://soundcloud.com/a/b"))
+        with urllib.request.urlopen(req, timeout=10) as r:
+            assert r.read() == b"abcde"
+    finally:
+        f.unlink()

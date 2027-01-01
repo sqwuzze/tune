@@ -5,11 +5,13 @@
 «Моя волна» — радио, накрученное из лайкнутых треков (RD-плейлисты).
 Бэкенд: только стандартная библиотека.
 """
+import http.client
 import json
 import os
 import random
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -27,7 +29,7 @@ try:                       # опционально: метаданные и о�
 except ImportError:
     MutagenFile = None
 
-__version__ = "1.1.1"
+__version__ = "1.2.0"
 
 HOST = os.getenv("TUNE_HOST", "127.0.0.1")   # TUNE_HOST=0.0.0.0 — доступ из локальной сети
 try:
@@ -44,6 +46,7 @@ DEFAULT_SETTINGS = {
     "volume": 0.8,              # громкость запоминается между сессиями
     "pitch": False,             # True = сохранять высоту голоса (без slowed-эффекта)
     "theme": "green",           # green | blue | pink — цветовая тема интерфейса
+    "proxy": "",                # прокси для YouTube/SoundCloud: http://host:port или socks5://[user:pass@]host:port; пусто — выключен
 }
 PLAYER_FILE = CONFIG_DIR / "player.json"
 MUSIC_DIR = Path(os.getenv("TUNE_MUSIC", Path.home() / "Music")).expanduser()
@@ -98,9 +101,137 @@ SC_CACHE_DIR = CONFIG_DIR / "cache"
 _YT_SEM = threading.Semaphore(4)          # не даём yt-dlp-процессам душить сеть/cpu
 
 
+def get_proxy():
+    """Прокси для YouTube/SoundCloud из настроек (пусто — выключен). Читается на лету:
+    смена в настройках действует сразу, перезапуск не нужен."""
+    return str(load_settings().get("proxy") or "").strip()
+
+
+def _proxy_url(p):
+    """Адрес прокси с протоколом: «host:port» считаем http (так же делает yt-dlp)."""
+    return p if "://" in p else "http://" + p
+
+
+def _ytdlp_cmd(args):
+    """Команда yt-dlp: прокси из настроек подставляется, если задан — одна точка на все вызовы."""
+    cmd = [YTDLP]
+    p = get_proxy()
+    if p:
+        cmd += ["--proxy", _proxy_url(p)]
+    return cmd + list(args)
+
+
 def ytdlp(args, timeout=90):
     with _YT_SEM:
-        return subprocess.run([YTDLP, *args], capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(_ytdlp_cmd(args), capture_output=True, text=True, timeout=timeout)
+
+
+def _socks5_recv(s, n):
+    """Ровно n байт из сокета (для рукопожатия SOCKS5)."""
+    buf = b""
+    while len(buf) < n:
+        chunk = s.recv(n - len(buf))
+        if not chunk:
+            raise OSError("socks5: прокси закрыл соединение во время рукопожатия")
+        buf += chunk
+    return buf
+
+
+_SOCKS5_REP = {
+    1: "socks5: прокси отклонил запрос (ошибка сервера)",
+    2: "socks5: подключение запрещено правилом",
+    3: "socks5: сеть недоступна",
+    4: "socks5: хост недоступен",
+    5: "socks5: соединение отклонено",
+    6: "socks5: TTL истёк",
+    7: "socks5: команда не поддерживается",
+    8: "socks5: тип адреса не поддерживается",
+}
+
+
+def _socks5_connect(proxy_host, proxy_port, host, port, user=None, password=None, timeout=20):
+    """SOCKS5-туннель до (host, port) через прокси (RFC 1928), чистый stdlib — без PySocks.
+    Домен передаём прокси как есть (ATYP=0x03): DNS резолвит прокси, а не эта машина.
+    Методы: без авторизации (0x00) и user/pass (0x02)."""
+    s = socket.create_connection((proxy_host, proxy_port), timeout=timeout)
+    try:
+        methods = b"\x00\x02" if user is not None else b"\x00"   # 0x00 — без авторизации, 0x02 — user/pass
+        s.sendall(b"\x05" + bytes([len(methods)]) + methods)
+        ver, method = _socks5_recv(s, 2)
+        if ver != 5:
+            raise OSError("socks5: прокси ответил версией %d вместо 5" % ver)
+        if method == 0xFF:
+            raise OSError("socks5: прокси не поддерживает доступные методы авторизации")
+        if method == 0x02:
+            u, p = user.encode("utf-8"), (password or "").encode("utf-8")
+            s.sendall(b"\x01" + bytes([len(u)]) + u + bytes([len(p)]) + p)
+            _, status = _socks5_recv(s, 2)
+            if status != 0x00:
+                raise OSError("socks5: прокси отклонил логин/пароль")
+        try:
+            host_b = host.encode("idna")
+        except UnicodeError:
+            host_b = host.encode("utf-8")
+        s.sendall(b"\x05\x01\x00\x03" + bytes([len(host_b)]) + host_b + bytes([port >> 8, port & 0xFF]))
+        _, rep, _, atyp = _socks5_recv(s, 4)
+        if rep != 0x00:
+            raise OSError(_SOCKS5_REP.get(rep, "socks5: прокси не смог подключиться (код %d)" % rep))
+        if atyp == 1:
+            rest = 4
+        elif atyp == 3:
+            rest = _socks5_recv(s, 1)[0]
+        elif atyp == 4:
+            rest = 16
+        else:
+            raise OSError("socks5: неизвестный тип адреса %d" % atyp)
+        _socks5_recv(s, rest + 2)               # остаток bound-адреса и порт — не нужны, но дочитать обязаны
+        return s
+    except BaseException:
+        s.close()
+        raise
+
+
+def _socks5_opener(proxy, timeout):
+    """Opener urllib, ведущий соединения через SOCKS5-туннель. Классы соединения
+    подключаем точечно (http_open/https_open) — глобально сокеты не подменяем,
+    трафик Яндекса прокси-обходом не затрагивается."""
+    u = urllib.parse.urlparse(proxy)
+    phost, pport = u.hostname or "", u.port or 1080
+    puser, ppass = u.username, u.password
+
+    class _HTTP(http.client.HTTPConnection):
+        def _new_conn(self):
+            return _socks5_connect(phost, pport, self.host, self.port, puser, ppass, self.timeout or timeout)
+
+    class _HTTPS(http.client.HTTPSConnection):
+        def _new_conn(self):
+            sock = _socks5_connect(phost, pport, self.host, self.port, puser, ppass, self.timeout or timeout)
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+            return self.sock
+
+    class _HTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(_HTTP, req)
+
+    class _HTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(_HTTPS, req, context=self._context)
+
+    return urllib.request.build_opener(_HTTPHandler(), _HTTPSHandler())
+
+
+def _open_url(req, timeout=20):
+    """urlopen с учётом прокси из настроек: http/https — штатный ProxyHandler,
+    socks5 — собственный туннель (_socks5_opener). Без прокси — обычный urlopen.
+    Для запросов, которым нужен обход (SoundCloud API, lrclib, стрим звука)."""
+    p = get_proxy()
+    if not p:
+        return urllib.request.urlopen(req, timeout=timeout)
+    if _proxy_url(p).startswith("socks5://"):
+        return _socks5_opener(p, timeout).open(req, timeout=timeout)
+    pu = _proxy_url(p)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": pu, "https": pu}))
+    return opener.open(req, timeout=timeout)
 
 
 def _load(path):
@@ -512,11 +643,11 @@ def sc_client_id():
     if not _sc_cid["id"]:
         try:
             req = urllib.request.Request("https://soundcloud.com/", headers={"User-Agent": _UA})
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with _open_url(req, timeout=20) as r:
                 html = r.read().decode("utf-8", "ignore")
             for src in reversed(re.findall(r'<script[^>]+src="([^"]+)"', html)):
                 req = urllib.request.Request(src, headers={"User-Agent": _UA})
-                with urllib.request.urlopen(req, timeout=20) as r:
+                with _open_url(req, timeout=20) as r:
                     js = r.read().decode("utf-8", "ignore")
                 m = re.search(r'client_id\s*:\s*"([0-9a-zA-Z]{32})"', js)
                 if m:
@@ -530,7 +661,7 @@ def sc_client_id():
 def _sc_get(path):
     url = path if path.startswith("http") else "https://api-v2.soundcloud.com" + path
     req = urllib.request.Request(url, headers={"User-Agent": _UA})
-    with urllib.request.urlopen(req, timeout=20) as r:
+    with _open_url(req, timeout=20) as r:
         return json.load(r)
 
 
@@ -730,7 +861,7 @@ def _lrclib(title, artist, duration):
         "track_name": title, "artist_name": artist, "duration": int(duration or 0),
     })
     req = urllib.request.Request("https://lrclib.net/api/get?" + params, headers={"User-Agent": _UA})
-    with urllib.request.urlopen(req, timeout=8) as r:
+    with _open_url(req, timeout=8) as r:
         d = json.loads(r.read().decode("utf-8"))
     synced = str(d.get("syncedLyrics") or "")
     plain = str(d.get("plainLyrics") or "")
@@ -1611,6 +1742,11 @@ class Handler(BaseHTTPRequestHandler):
             refresh = (q.get("refresh") or ["0"])[0] == "1"
             url = resolve_audio(vurl, title=title, artist=artist, refresh=refresh) if vurl else None
             self._json(200, {"url": url} if url else {"error": "не удалось получить поток"})
+        elif u.path == "/api/stream":
+            self._stream_audio((q.get("v") or [""])[0],
+                               (q.get("title") or [""])[0],
+                               (q.get("artist") or [""])[0],
+                               (q.get("refresh") or ["0"])[0] == "1")
         elif u.path == "/api/warm":
             # префетч: прогреваем кэш следующего трека, не мешая основному потоку
             vurl = (q.get("v") or [""])[0]
@@ -1727,13 +1863,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, add_history(tracks or []))
         elif u.path == "/api/settings":
             st = load_settings()
+            proxy_changed = False
             if isinstance(data, dict):
                 for k, v in data.items():
                     if k == "wave_platforms" and isinstance(v, dict):
                         st["wave_platforms"] = {**st["wave_platforms"], **v}
                     else:
+                        if k == "proxy" and str(v or "").strip() != str(st.get("proxy") or "").strip():
+                            proxy_changed = True
                         st[k] = v
             save_settings(st)
+            if proxy_changed:
+                # ссылки потоков привязаны к IP, через который их получили: после смены
+                # прокси старые могут давать 403 — сбрасываем кэш, пусть перерезолвятся
+                with _cache_lock:
+                    URL_CACHE.clear()
+                _save_url_cache()
             return self._json(200, st)
         elif u.path == "/api/favorites/toggle":
             return self._json(200, toggle_favorite(data if isinstance(data, dict) else {}))
@@ -1774,6 +1919,57 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(500, {"error": str(e)})
             except Exception:
                 pass
+
+    # /api/stream имеет право стримить только эти домены (и поддомены): ссылку на поток
+    # выдаёт yt-dlp, но проверять хост до соединения будем всё равно — защита от SSRF.
+    _STREAM_HOSTS = ("googlevideo.com", "scdn.co", "soundcloud.com", "youtube.com")
+
+    def _stream_audio(self, video_url, title, artist, refresh):
+        """Звук через бэкенд — браузер играет только с localhost. Нужно при включённом
+        прокси: и резолв, и сам поток идут через один прокси-выход (googlevideo привязывает
+        ссылки к IP получившего их клиента). Range пробрасываем наверх — перемотка работает."""
+        if not _http_url(video_url):
+            return self._json(400, {"error": "нужна ссылка http/https"})
+        try:
+            url = resolve_audio(video_url, title=title or None, artist=artist or None, refresh=refresh)
+        except Exception as e:
+            return self._json(502, {"error": "резолв не удался: %s" % e})
+        if not url:
+            return self._json(502, {"error": "не удалось получить поток"})
+        if url.startswith("/api/cachefile?f="):        # SoundCloud уже скачан в кэш — это локальный файл
+            name = os.path.basename(urllib.parse.unquote(url.split("=", 1)[1]))
+            p = (SC_CACHE_DIR / name).resolve()
+            if SC_CACHE_DIR.resolve() not in p.parents or not p.is_file():
+                return self._json(404, {"error": "нет такого файла"})
+            return self._serve_audio(p)
+        host = urllib.parse.urlsplit(url).hostname or ""
+        if not any(host == d or host.endswith("." + d) for d in self._STREAM_HOSTS):
+            return self._json(403, {"error": "поток с неизвестного хоста"})
+        req = urllib.request.Request(url, headers={"User-Agent": _UA})
+        rng = self.headers.get("Range")
+        if rng:
+            req.add_header("Range", rng)               # проброс Range на апстрим — перемотка и 206
+        try:
+            with _open_url(req, timeout=60) as r:
+                if r.status >= 400:                    # просроченная ссылка и т.п. — код клиенту, тело не отдаём
+                    return self._json(r.status, {"error": "апстрим вернул %d" % r.status})
+                self.send_response(r.status)           # 200 или 206
+                self.send_header("Content-Type", r.headers.get("Content-Type") or "audio/mp4")
+                self.send_header("Accept-Ranges", "bytes")
+                for h in ("Content-Length", "Content-Range"):
+                    if r.headers.get(h):
+                        self.send_header(h, r.headers[h])
+                self.end_headers()
+                while True:
+                    chunk = r.read(64 * 1024)
+                    if not chunk:
+                        break
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError):
+                        break                          # клиент сменил трек или закрыл страницу
+        except Exception:
+            pass                                       # ответ уже мог начаться — просто закрываем соединение
 
     def _serve_audio(self, p: Path):
         size = p.stat().st_size
@@ -1836,7 +2032,6 @@ class Server(ThreadingHTTPServer):
 
 def _local_ip():
     """IP этой машины в локальной сети (для подсказки при TUNE_HOST=0.0.0.0)."""
-    import socket
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         s.connect(("8.8.8.8", 80))        # пакет никуда не уходит, только определяется маршрут
