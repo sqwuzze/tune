@@ -141,13 +141,19 @@
   .empty{color:var(--dim); padding:30px; text-align:center}
   footer{grid-column:1/3; background:var(--panel); border-top:1px solid var(--line); display:flex; align-items:stretch}
   .f-zone{display:flex; align-items:center; min-width:0}
-  .f-now{width:284px; flex:0 1 284px; min-width:168px; gap:12px; padding:0 16px; border-right:1px solid var(--line2)}
+  .f-now{width:310px; flex:0 1 310px; min-width:168px; gap:12px; padding:0 16px; border-right:1px solid var(--line2)}
   .f-main{flex:1; gap:18px; padding:0 20px}
   .f-main .controls{flex:none}
   .f-main .seek{flex:1; min-width:0}
   .f-side{flex:none; padding:0 16px; gap:14px; border-left:1px solid var(--line2)}
   .f-side .controls{gap:2px; padding-right:14px; border-right:1px solid var(--line2)}
   .f-vol{display:flex; align-items:center; gap:12px}
+  .f-like{all:unset; cursor:pointer; color:var(--dim); display:flex; align-items:center; justify-content:center; padding:6px; border-radius:8px; flex:none}
+  .f-like .ic{width:17px; height:17px}
+  .f-like:hover{color:var(--heart); background:var(--heart-soft)}
+  .f-like.on{color:var(--heart)}
+  .f-like.on .ic{fill:currentColor}
+  .f-like:disabled{opacity:.35; cursor:default; pointer-events:none}
   #cover{width:44px; height:44px; border-radius:8px; object-fit:cover; background:var(--panel2); flex:none}
   .meta{flex:1; min-width:0}
   #t-title{font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
@@ -338,6 +344,7 @@
     <div class="f-zone f-now">
       <img id="cover" alt="">
       <div class="meta"><div id="t-title">ничего не играет</div><div id="t-artist"></div></div>
+      <button id="t-like" class="f-like" title="В лайки (L)" disabled><i data-ic="heart"></i></button>
     </div>
     <div class="f-zone f-main">
       <div class="controls">
@@ -556,6 +563,14 @@ async function toggleLike(t){
   if(i>=0){ liked.splice(i,1); likedIds.delete(k); } else { liked.push(t); likedIds.add(k); }
   await api("/api/likes/save", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(liked)});
   document.querySelectorAll(".tr").forEach(el => { const h = el.querySelector(".heart"); if(h) h.classList.toggle("on", likedIds.has(el.dataset.like)); });
+  updateLikeBtn();
+}
+function updateLikeBtn(){                    // сердечко в плеере = лайк текущего трека
+  const t = queue[qi], b = $("#t-like");
+  const on = !!(t && t.id && likedIds.has(likeKey(t)));
+  b.classList.toggle("on", on);
+  b.disabled = !(t && t.id);
+  b.title = on ? "Убрать из лайков (L)" : "В лайки (L)";
 }
 async function startWave(){
   waveMode = true;
@@ -737,6 +752,7 @@ function showTrack(t, i){                   // трек становится «�
   $("#t-artist").textContent = t.artist || (t.type === "local" ? "локальный файл" : "");
   $("#t-artist").classList.toggle("lnk", !!t.artist);
   $("#cover").src = t.thumb || t.cover || "";
+  updateLikeBtn();
   updateMediaSession();
   if(waveMode) setWaveInfo(t);
   retryCount = 0;
@@ -1700,6 +1716,7 @@ function toggleQueuePanel(on){
   p.classList.toggle("open", open);
 }
 $("#queue-btn").onclick = () => toggleQueuePanel();
+$("#t-like").onclick = () => { const t = queue[qi]; if(t && t.id) toggleLike(t); };
 $("#qp-close").onclick = () => toggleQueuePanel(false);
 /* «играть следующим»: вставить трек сразу за текущий */
 function playNextInQueue(t){
