@@ -132,6 +132,32 @@
 - Без опционального пакета `yandex-music` раздел просто неактивен: сервер
   работает, эндпоинты возвращают пустые ответы/понятную ошибку, а не падают.
 
+## Скробблинг: Last.fm и ListenBrainz
+
+Отправляет прослушанное в внешние сервисы — по желанию, по умолчанию выключен:
+
+- **правило отправки**: трек считается прослушанным на 50% длительности или
+  через 30 секунд — что раньше (условие приёма Last.fm); в «сейчас играет»
+  уходит уведомление сразу при старте трека;
+- **Last.fm**: нужны ключ и секрет приложения — бесплатная регистрация на
+  [last.fm/api/account/create](https://www.last.fm/api/account/create) (callback
+  URL не нужен); вход по образцу device-потока Яндекса: «войти в Last.fm» →
+  открыть ссылку и нажать «Allow access» → бэкенд опрашивает `auth.getSession`;
+  сессия хранится в `~/.config/tune/scrobble.json`; подпись запросов — `api_sig`
+  (md5 параметров в алфавитном порядке + секрет);
+- **ListenBrainz**: токен пользователя со страницы профиля
+  [listenbrainz.org](https://listenbrainz.org); проверяется через
+  `validate-token`, отправляется через `submit-listeners`
+  (`playing_now`, затем `single` с `duration_ms`);
+- статус: `GET /api/scrobble/status`; вход: `POST /api/scrobble/lfm/login`;
+  выход: `POST /api/scrobble/logout`; отправка: `POST /api/scrobble`
+  (`{title, artist, album?, duration, timestamp, nowPlaying?}`);
+  проверка токена ListenBrainz: `POST /api/scrobble/lb/check`;
+- без настроенных сервисов отправка — no-op (`{"enabled": false}`), ключи и
+  токены лежат в `settings.json` (`lfm_key`, `lfm_secret`, `lb_token`);
+- качество метаданных зависит от площадки: у Яндекса полная мета, у
+  YouTube/SoundCloud артист и трек парсятся из названия («Артист — Трек»).
+
 ## Доступ через прокси
 
 Опциональный обход для YouTube Music и SoundCloud (например, в РФ) —
@@ -155,7 +181,7 @@
 ## Настройки и данные
 
 - В интерфейсе (вкладка «⚙ Настройки»): площадки волны, фильтр версий, громкость,
-  pitch, тема, прокси; `GET/POST /api/settings`;
+  pitch, тема, прокси, ключи скробблинга; `GET/POST /api/settings`;
 - Переменные окружения: `TUNE_HOST` (адрес сервера, по умолчанию `127.0.0.1`),
   `TUNE_PORT` (порт, по умолчанию 8787),
   `TUNE_CONFIG` (каталог данных, по умолчанию `~/.config/tune`),
@@ -207,4 +233,5 @@
 | GET | `/api/localfile?p=`, `/api/cover?p=` | локальный файл / обложка |
 | GET | `/api/cachefile?f=` | кэш стримов с Range |
 | GET / POST | `/api/ym/status`, `/api/ym/login`, `/api/ym/logout`, `/api/ym/stream` | Яндекс Музыка |
+| GET / POST | `/api/scrobble/status`, `/api/scrobble`, `/api/scrobble/lfm/login`, `/api/scrobble/logout`, `/api/scrobble/lb/check` | скробблинг: Last.fm / ListenBrainz |
 | POST | `/api/clear/cache` | очистить кэш |

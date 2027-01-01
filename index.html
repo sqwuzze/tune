@@ -402,6 +402,7 @@ const ICON = {
   palette:  '<circle cx="12" cy="12" r="9"/><circle cx="8.2" cy="9.6" r="1.1" fill="currentColor"/><circle cx="12" cy="7.8" r="1.1" fill="currentColor"/><circle cx="15.8" cy="9.6" r="1.1" fill="currentColor"/>',
   database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>',
   globe:    '<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+  radio:    '<circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/>',
 };
 function ic(n, cls){ return `<svg class="ic${cls ? " " + cls : ""}" viewBox="0 0 24 24" aria-hidden="true">${ICON[n] || ""}</svg>`; }
 function hydrateIcons(){   // заменяем <i data-ic="..."> в статической разметке на svg
@@ -861,12 +862,20 @@ audio.oncanplay = () => {
   }
 };
 audio.onpause = () => { $("#play").classList.remove("playing"); savePlayer(); if("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; };
-audio.onplaying = () => {                 // трек реально заиграл — пишем в историю
+audio.onplaying = () => {                 // трек реально заиграл — пишем в историю и «сейчас играет» в скробблинг
   const t = queue[qi];
-  if(!t || loggedKey === currentKey) return;
-  loggedKey = currentKey;
-  api("/api/history/add", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify([t])})
-    .then(h => { if(Array.isArray(h)) history = h; });
+  if(!t) return;
+  if(loggedKey !== currentKey){
+    loggedKey = currentKey;
+    api("/api/history/add", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify([t])})
+      .then(h => { if(Array.isArray(h)) history = h; });
+  }
+  if(scrobKey !== currentKey){            // новый трек — старые скробблы забываем, шлём now playing один раз
+    scrobKey = currentKey;
+    scrobbledKey = null;
+    scrobStartedAt = Date.now() / 1000;
+    scrobTrack(t, true);
+  }
 };
 audio.ontimeupdate = () => {
   if(seeking) return;
@@ -875,12 +884,35 @@ audio.ontimeupdate = () => {
   if(audio.duration) $("#seekbar").value = audio.currentTime / audio.duration * 100;
   fillRange($("#seekbar"));
   if($("#lyr-panel").classList.contains("open")) highlightLrc(false);   // строка текста под текущую позицию
+  // правило Last.fm: прослушивание отправляется на 50% трека или через 30 секунд — что раньше
+  if(scrobKey === currentKey && scrobbledKey !== currentKey && !audio.paused){
+    const d = audio.duration || 0;
+    if(audio.currentTime >= (d > 0 ? Math.min(d / 2, 30) : 30)){
+      scrobbledKey = currentKey;
+      scrobTrack(queue[qi], false);
+    }
+  }
 };
 $("#seekbar").oninput = () => { seeking = true; };
 $("#seekbar").onchange = e => { if(audio.duration) audio.currentTime = e.target.value/100*audio.duration; seeking = false; savePlayer(); };
 $("#vol").oninput = e => { audio.volume = e.target.value/100; fillRange(e.target); };
 $("#vol").onchange = e => saveSettings({volume: e.target.value/100});   // громкость запоминается
 audio.volume = .8;
+
+/* ---------- скробблинг: Last.fm + ListenBrainz (настраивается в «Настройках»; без настройки — ничего) ---------- */
+let scrobEnabled = false;        // настроен ли хоть один сервис — проверяется при загрузке и после настроек
+let scrobKey = null;             // трек, для которого уже отправлено «сейчас играет»
+let scrobbledKey = null;         // трек, для которого уже отправлено прослушивание (правило 50%/30 с)
+let scrobStartedAt = 0;          // момент начала текущего трека (unix-секунды) — timestamp для скроббла
+async function refreshScrob(){ const s = await api("/api/scrobble/status").catch(() => ({})); scrobEnabled = !!(s && (s.lfm || s.lb)); return s; }
+function scrobTrack(t, nowPlaying){
+  if(!scrobEnabled || !t) return;
+  const body = {title: t.title || t.name || "", artist: t.artist || "",
+    duration: Math.round(t.duration || audio.duration || 0),
+    timestamp: Math.floor(scrobStartedAt), nowPlaying: !!nowPlaying};
+  if(t.album) body.album = t.album;
+  api("/api/scrobble", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)}).catch(()=>{});
+}
 
 /* ---------- импорт по ссылке и сохранение списков ---------- */
 $("#imp-go").onclick = async () => {
@@ -946,6 +978,28 @@ function pollYmBox(el, st, onDone){
       pollYmBox(el, s.login || {state:"pending"}, onDone);
     }, 3000);
   } else if(st.state === "ok"){
+    onDone && onDone();
+  } else {
+    el.innerHTML = `вход не удался: ${st.err || "таймаут"}`;
+  }
+}
+/* вход в Last.fm: ссылка подтверждения, фоновый опрос auth.getSession бэкендом; el — контейнер для отрисовки */
+function lfmLoginBox(el, onDone){
+  api("/api/scrobble/lfm/login", {method:"POST"}).then(st => pollLfmBox(el, st, onDone))
+    .catch(() => { el.innerHTML = `не удалось начать вход`; });
+}
+function pollLfmBox(el, st, onDone){
+  if(!el || !el.isConnected) return;
+  if(st.state === "pending"){
+    el.innerHTML = `открой <a href="${st.url}" target="_blank" style="color:var(--accent)">${st.url}</a> и нажми «Allow access»<br><br><i>жду подтверждения…</i>`;
+    setTimeout(async () => {
+      const s = await api("/api/scrobble/status").catch(() => ({}));
+      const lg = s.login || {};
+      if(lg.state === "ok"){ scrobEnabled = true; return onDone && onDone(); }
+      pollLfmBox(el, lg.state === "pending" ? {state: "pending", url: st.url} : lg, onDone);
+    }, 3000);
+  } else if(st.state === "ok"){
+    scrobEnabled = true;
     onDone && onDone();
   } else {
     el.innerHTML = `вход не удался: ${st.err || "таймаут"}`;
@@ -1152,7 +1206,7 @@ async function saveSettings(patch){
 }
 async function renderSettings(){
   setViewTitle("Настройки");
-  const [st, stats, yms] = await Promise.all([api("/api/settings"), api("/api/stats"), api("/api/ym/status").catch(() => ({authed:false}))]);
+  const [st, stats, yms, ssc] = await Promise.all([api("/api/settings"), api("/api/stats"), api("/api/ym/status").catch(() => ({authed:false})), api("/api/scrobble/status").catch(() => ({}))]);
   settings = st;
   const p = st.wave_platforms;
   const acc = yms.account || {};
@@ -1178,6 +1232,28 @@ async function renderSettings(){
             : `<button id="ym-in" class="set-btn">войти через Яндекс</button>`}
         </div>
         <div class="set-note">Вход по коду: откроешь страницу Яндекса, введёшь код — аккаунт подключится. Нужен для треков Яндекса, «Новинок» от избранных артистов и синхронизированного текста. Нет аккаунта — зарегистрируйся на странице входа.</div>
+      </div>
+      <div class="set-sec">
+        <div class="set-h">${ic("radio")}Скробблинг</div>
+        <div class="set-row">Last.fm:
+          ${ssc.lfm
+            ? `<span>вошли как <b>${esc(ssc.lfm_name || "пользователь")}</b></span><button id="lfm-out" class="set-btn">выйти</button>`
+            : `<button id="lfm-in" class="set-btn">войти в Last.fm</button>`}
+        </div>
+        <div class="set-row">
+          <input type="text" id="set-lfm-key" placeholder="Last.fm API key" value="${esc(st.lfm_key || "")}" spellcheck="false">
+          <input type="password" id="set-lfm-secret" placeholder="API secret" value="${esc(st.lfm_secret || "")}" spellcheck="false">
+        </div>
+        <div class="set-row">ListenBrainz:
+          ${ssc.lb_name
+            ? `<span>подключён как <b>${esc(ssc.lb_name)}</b></span>`
+            : ssc.lb
+              ? `<span>токен задан, не проверен</span><button id="lb-check" class="set-btn">проверить</button>`
+              : `<span>не подключён</span>`}
+        </div>
+        <div class="set-row"><input type="password" id="set-lb-token" placeholder="токен пользователя ListenBrainz" value="${esc(st.lb_token || "")}" spellcheck="false"></div>
+        <div id="lfm-box"></div>
+        <div class="set-note">Отправляет прослушанное в Last.fm и ListenBrainz. Для Last.fm нужны ключ и секрет приложения — зарегистрируй бесплатно на last.fm/api/account/create (callback URL не нужен), вставь сюда и войди. Токен ListenBrainz — на странице профиля listenbrainz.org. Трек засчитывается как прослушанный на 50% или через 30 секунд — что раньше (правило Last.fm); в «сейчас играет» уходит сразу при старте.</div>
       </div>
       <div class="set-sec">
         <div class="set-h">${ic("globe")}Доступ через прокси</div>
@@ -1246,6 +1322,38 @@ async function renderSettings(){
       status("выйти не вышло: похоже, сервер запущен до обновления — перезапусти tune.py");
     }
   };
+  const lfmKeyIn = $("#set-lfm-key"), lfmSecretIn = $("#set-lfm-secret"), lbTokenIn = $("#set-lb-token");
+  if(lfmKeyIn) lfmKeyIn.onchange = () => saveSettings({lfm_key: lfmKeyIn.value.trim()}).then(() => status("ключ Last.fm API сохранён"));
+  if(lfmSecretIn) lfmSecretIn.onchange = () => saveSettings({lfm_secret: lfmSecretIn.value.trim()}).then(() => status("секрет Last.fm API сохранён"));
+  const checkLb = async () => {
+    status("проверяю токен ListenBrainz…");
+    let r = null;
+    try{ r = await api("/api/scrobble/lb/check", {method:"POST"}); }catch{}
+    status(r && r.user_name ? `ListenBrainz: ${r.user_name}` : "токен не принят — проверь его на listenbrainz.org");
+    renderSettings();
+  };
+  if(lbTokenIn) lbTokenIn.onchange = async () => {
+    const v = lbTokenIn.value.trim();
+    await saveSettings({lb_token: v});
+    await refreshScrob();
+    if(!v){ status("токен ListenBrainz очищен"); return renderSettings(); }
+    await checkLb();
+  };
+  const lfmIn = $("#lfm-in");
+  if(lfmIn) lfmIn.onclick = () => {
+    if(!(lfmKeyIn && lfmKeyIn.value.trim()) || !(lfmSecretIn && lfmSecretIn.value.trim())){ status("сначала укажи API key и secret Last.fm"); return; }
+    lfmLoginBox($("#lfm-box"), () => { status("вход в Last.fm выполнен"); renderSettings(); });
+  };
+  const lfmOut = $("#lfm-out");
+  if(lfmOut) lfmOut.onclick = async () => {
+    if(!confirm("Выйти из Last.fm? Прослушивания перестанут отправляться.")) return;
+    await api("/api/scrobble/logout", {method:"POST"});
+    await refreshScrob();
+    status("вышли из Last.fm");
+    renderSettings();
+  };
+  const lbCheck = $("#lb-check");
+  if(lbCheck) lbCheck.onclick = checkLb;
   $("#clr-hist").onclick = async () => {
     if(!confirm("Очистить историю прослушивания?")) return;
     await api("/api/clear/history", {method:"POST"});
@@ -1593,7 +1701,7 @@ function highlightLrc(force){
   if(el){ el.classList.add("on"); el.scrollIntoView({block: "center", behavior: force ? "auto" : "smooth"}); }
 }
 
-loadLikes(); loadPlaylists(); loadFavs();
+loadLikes(); loadPlaylists(); loadFavs(); refreshScrob();
 restorePlayer();
 api("/api/settings").then(st => {
   settings = st;

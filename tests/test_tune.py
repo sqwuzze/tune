@@ -1,8 +1,9 @@
-"""Тесты tune: волна, совпадение имён, локальные пути, M3U, статистика, обход cachefile.
+"""Тесты tune: волна, совпадение имён, локальные пути, M3U, статистика, обход cachefile, скробблинг.
 
 Запуск: .venv/bin/python -m pytest tests/ -q
 Переменные окружения выставляются до импорта tune — он читает их на уровне модуля.
 """
+import hashlib
 import os
 import sys
 import json
@@ -501,3 +502,186 @@ def test_stream_cachefile(server, monkeypatch):
             assert r.read() == b"abcde"
     finally:
         f.unlink()
+
+
+# ---------- скробблинг: Last.fm / ListenBrainz (оффлайн) ----------
+
+class _FakeResp:
+    """Фейковый ответ _open_url: контекст-менеджер + read()."""
+    def __init__(self, data):
+        self._b = json.dumps(data).encode("utf-8")
+
+    def read(self):
+        return self._b
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def test_lfm_sign_vector():
+    """api_sig: параметры в алфавитном порядке (format/api_sig не подписываются) + секрет, md5."""
+    params = {"method": "auth.getSession", "api_key": "KEY1", "token": "TOK", "format": "json"}
+    sig = "5fc84e9b237d7bf2aa6f6f8b4a2e85ab"     # md5("api_keyKEY1methodauth.getSessiontokenTOKSEC")
+    assert tune._lfm_sign(params, "SEC") == sig
+    assert tune._lfm_sign({**params, "format": "xml"}, "SEC") == sig   # format не входит в подпись
+
+
+def test_lfm_creds_required():
+    """Без ключей Last.fm: _lfm_creds ругается, вход не начинается — сети нет."""
+    orig = tune.load_settings()
+    try:
+        tune.save_settings({**orig, "lfm_key": "", "lfm_secret": ""})
+        with pytest.raises(RuntimeError, match="API key"):
+            tune._lfm_creds()
+        tune.lfm_login_start()
+        assert tune._lfm["login"]["state"] == "error"
+        assert "API key" in tune._lfm["login"]["err"]
+    finally:
+        tune.save_settings(orig)
+        tune._lfm["login"] = None
+
+
+def test_lfm_request_signed_post(monkeypatch):
+    """track.scrobble: POST со всеми параметрами; api_sig пересчитан независимо — совпадает."""
+    seen = {}
+
+    def fake_open(req, timeout=20):
+        seen["url"] = req.full_url
+        seen["data"] = req.data
+        return _FakeResp({"lfm": {"status": "ok"}})
+
+    monkeypatch.setattr(tune, "_open_url", fake_open)
+    orig = tune.load_settings()
+    try:
+        tune.save_settings({**orig, "lfm_key": "KEY1", "lfm_secret": "SEC"})
+        res = tune._lfm_request("track.scrobble",
+                                {"artist": "Band", "track": "Song", "sk": "SESS", "timestamp": 100},
+                                signed=True, post=True)
+        assert res == {"lfm": {"status": "ok"}}
+        assert seen["url"] == tune.LFM_API
+        body = dict(urllib.parse.parse_qsl(seen["data"].decode()))
+        assert body["method"] == "track.scrobble" and body["api_key"] == "KEY1"
+        assert body["format"] == "json" and body["sk"] == "SESS" and body["timestamp"] == "100"
+        s = "".join(k + body[k] for k in sorted(body) if k not in ("format", "api_sig")) + "SEC"
+        assert body["api_sig"] == hashlib.md5(s.encode()).hexdigest()
+    finally:
+        tune.save_settings(orig)
+
+
+def test_lb_submit_body(monkeypatch):
+    """ListenBrainz submit-listeners: listen_type, listened_at = начало трека, duration_ms."""
+    seen = {}
+
+    def fake_open(req, timeout=20):
+        seen["url"] = req.full_url
+        seen["auth"] = req.get_header("Authorization")
+        seen["body"] = json.loads(req.data.decode())
+        return _FakeResp({"status": "ok"})
+
+    monkeypatch.setattr(tune, "_open_url", fake_open)
+    tune._lb_submit("tok1", {"title": "Song", "artist": "Band", "duration": 200, "timestamp": 1234}, False)
+    assert seen["url"] == tune.LB_API + "/1/submit-listeners"
+    assert seen["auth"] == "Token tok1"
+    b = seen["body"]
+    assert b["listen_type"] == "single"
+    assert b["payload"][0]["listened_at"] == 1234
+    assert b["payload"][0]["track_metadata"]["track_name"] == "Song"
+    assert b["payload"][0]["track_metadata"]["additional_info"]["duration_ms"] == 200000
+    tune._lb_submit("tok1", {"title": "S", "artist": "B"}, True)
+    assert seen["body"]["listen_type"] == "playing_now"
+
+
+def test_scrobble_send_disabled_and_skip(tmp_path, monkeypatch):
+    """Ничего не настроено — enabled: false без сети; без артиста — пропуск."""
+    monkeypatch.setattr(tune, "SCROBBLE_FILE", tmp_path / "scrobble.json")
+    orig = tune.load_settings()
+    try:
+        tune.save_settings({**orig, "lb_token": ""})
+        assert tune.scrobble_send({"title": "T", "artist": "A"}) == {"enabled": False}
+        tune.save_settings({**orig, "lb_token": "tok"})
+        r = tune.scrobble_send({"title": "T"})                       # нет артиста — пропускаем
+        assert r["enabled"] is True and r.get("skipped")
+    finally:
+        tune.save_settings(orig)
+
+
+def test_scrobble_send_to_both_services(tmp_path, monkeypatch):
+    """Настроены оба сервиса: scrobble шлётся в каждый, now_playing доходит как now_playing."""
+    monkeypatch.setattr(tune, "SCROBBLE_FILE", tmp_path / "scrobble.json")
+    tune.SCROBBLE_FILE.write_text(json.dumps({"lfm": {"key": "sess", "name": "user"}}))
+    sent = []
+    monkeypatch.setattr(tune, "_lfm_send",
+                        lambda sess, track, np: sent.append(("lfm", sess["key"], track["title"], np)))
+    monkeypatch.setattr(tune, "_lb_submit",
+                        lambda tok, track, np: sent.append(("lb", tok, track["title"], np)))
+    orig = tune.load_settings()
+    try:
+        tune.save_settings({**orig, "lb_token": "tok1"})
+        track = {"title": "Song", "artist": "Band", "duration": 200, "timestamp": 1234}
+        assert tune.scrobble_send(track) == {"enabled": True, "lfm": "ok", "lb": "ok"}
+        assert tune.scrobble_send(track, now_playing=True) == {"enabled": True, "lfm": "ok", "lb": "ok"}
+        assert sent == [("lfm", "sess", "Song", False), ("lb", "tok1", "Song", False),
+                        ("lfm", "sess", "Song", True), ("lb", "tok1", "Song", True)]
+    finally:
+        tune.save_settings(orig)
+
+
+def test_lb_check_without_token():
+    assert tune.lb_check() == {"valid": False, "err": "токен не задан"}
+
+
+def test_scrobble_status_and_logout(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(tune, "SCROBBLE_FILE", tmp_path / "scrobble.json")
+    orig = tune.load_settings()
+    try:
+        tune.save_settings({**orig, "lb_token": ""})
+        get = lambda: json.loads(urllib.request.urlopen(server + "/api/scrobble/status", timeout=5).read())
+        assert get() == {"lfm": False, "lfm_name": "", "lb": False, "lb_name": "", "login": None}
+        tune.SCROBBLE_FILE.write_text(json.dumps({"lfm": {"key": "k", "name": "user1"}}))
+        st = get()
+        assert st["lfm"] is True and st["lfm_name"] == "user1"
+        req = urllib.request.Request(server + "/api/scrobble/logout", method="POST")
+        assert json.loads(urllib.request.urlopen(req, timeout=5).read()) == {"ok": True}
+        assert json.loads(tune.SCROBBLE_FILE.read_text()) == {}      # сессия стёрта
+        assert get()["lfm"] is False
+    finally:
+        tune.save_settings(orig)
+
+
+def test_scrobble_endpoint_disabled(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(tune, "SCROBBLE_FILE", tmp_path / "scrobble.json")
+    orig = tune.load_settings()
+    try:
+        tune.save_settings({**orig, "lb_token": ""})
+        req = urllib.request.Request(server + "/api/scrobble",
+                                     data=json.dumps({"title": "T", "artist": "A"}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        assert json.loads(urllib.request.urlopen(req, timeout=5).read()) == {"enabled": False}
+    finally:
+        tune.save_settings(orig)
+
+
+def test_settings_lfm_lb_roundtrip_and_lb_name_reset(server):
+    """ключи/токен сохраняются в настройках; смена lb_token стирает выверенное имя ListenBrainz."""
+    def post(patch):
+        req = urllib.request.Request(server + "/api/settings", data=json.dumps(patch).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        return json.loads(urllib.request.urlopen(req, timeout=5).read())
+
+    orig = tune.load_settings()
+    orig_scrob = tune.SCROBBLE_FILE.read_text() if tune.SCROBBLE_FILE.exists() else None
+    try:
+        tune.SCROBBLE_FILE.write_text(json.dumps({"lb_name": "old"}))
+        st = post({"lfm_key": "K", "lfm_secret": "S", "lb_token": "tok1"})
+        assert (st["lfm_key"], st["lfm_secret"], st["lb_token"]) == ("K", "S", "tok1")
+        assert tune.load_settings()["lb_token"] == "tok1"
+        assert "lb_name" not in json.loads(tune.SCROBBLE_FILE.read_text())   # токен сменился — имя сброшено
+    finally:
+        tune.save_settings(orig)
+        if orig_scrob is None:
+            tune.SCROBBLE_FILE.unlink(missing_ok=True)
+        else:
+            tune.SCROBBLE_FILE.write_text(orig_scrob)
