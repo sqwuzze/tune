@@ -34,7 +34,7 @@ try:                       # опционально: метаданные и о�
 except ImportError:
     MutagenFile = None
 
-__version__ = "1.5.0"
+__version__ = "1.5.1"
 
 HOST = os.getenv("TUNE_HOST", "127.0.0.1")   # TUNE_HOST=0.0.0.0 — доступ из локальной сети
 try:
@@ -67,6 +67,22 @@ URL_CACHE: dict = {}            # video_url -> [ts, stream_url], пережив�
 URL_CACHE_FILE = CONFIG_DIR / "url_cache.json"
 URL_CACHE_TTL = 3 * 3600        # ссылки googlevideo живут ~6ч; 3ч — безопасно
 _cache_lock = threading.Lock()
+# Файлы данных меняются по схеме прочитать → изменить → записать: без сериализации
+# одновременные запросы затирают друг друга (побеждает последний записавший).
+# Один лок на все такие файлы; RLock — add_history внутри вызывает bump_plays.
+# Под локом — только файловый ввод-вывод, сетевых вызовов там нет.
+_DATA_LOCK = threading.RLock()
+
+
+def _prune_cache(cache, ttl):
+    """Вычистить из кэша просроченные записи (вызывается под _cache_lock).
+    Снимок ключей защищает от вставок других потоков во время итерации."""
+    now = time.time()
+    dead = [k for k, v in list(cache.items())
+            if not (isinstance(v, (list, tuple)) and v and isinstance(v[0], (int, float))
+                    and now - v[0] < ttl)]
+    for k in dead:
+        cache.pop(k, None)
 
 
 def _load_url_cache():
@@ -81,7 +97,10 @@ def _load_url_cache():
 
 def _save_url_cache():
     try:
-        _save_atomic(URL_CACHE_FILE, URL_CACHE, indent=None)   # компактно, без отступов
+        with _cache_lock:
+            _prune_cache(URL_CACHE, URL_CACHE_TTL)   # просрочка не копится в файле
+            snap = dict(URL_CACHE)                   # дампим вне лока: файловый ввод-вывод под локом не держим
+        _save_atomic(URL_CACHE_FILE, snap, indent=None)   # компактно, без отступов
     except Exception:
         pass
 
@@ -366,16 +385,17 @@ def add_history(tracks):
     def key(t):
         return play_key(t)          # как в статистике (тип:id): числовые id разных площадок не сталкиваются
     fresh = {key(t) for t in tracks}
-    hist = [t for t in load_history() if key(t) not in fresh]
-    now = time.time()
-    front = []
-    for t in tracks:
-        t2 = dict(t)
-        t2["playedAt"] = now
-        front.append(t2)
-    hist = (front + hist)[:HISTORY_MAX]
-    _save(HISTORY_FILE, hist)
-    bump_plays(tracks)
+    with _DATA_LOCK:                # read-modify-write под локом: одновременные запросы не затирают друг друга
+        hist = [t for t in load_history() if key(t) not in fresh]
+        now = time.time()
+        front = []
+        for t in tracks:
+            t2 = dict(t)
+            t2["playedAt"] = now
+            front.append(t2)
+        hist = (front + hist)[:HISTORY_MAX]
+        _save(HISTORY_FILE, hist)
+        bump_plays(tracks)          # RLock: bump_plays берёт тот же лок сам — вкладка безопасна
     return hist
 
 
@@ -404,28 +424,29 @@ def bump_plays(tracks):
     if not tracks:
         return
     try:
-        plays = load_plays()
-        now = time.time()
-        for t in tracks:
-            k = play_key(t)
-            if not k:
-                continue
-            p = plays.get(k) if isinstance(plays.get(k), dict) else {}
-            ts = [x for x in (p.get("ts") or []) if isinstance(x, (int, float))]
-            ts.append(now)
-            plays[k] = {
-                "n": int(p.get("n") or 0) + 1,
-                "ts": ts[-PLAYS_TS_MAX:],
-                "title": t.get("title") or t.get("name") or "",
-                "artist": t.get("artist") or "",
-                "type": t.get("type") or "",
-                "id": t.get("id") or "",
-                "path": t.get("path") or "",
-                "url": t.get("url") or "",
-                "thumb": t.get("thumb") or "",
-                "lastAt": now,
-            }
-        _save(PLAYS_FILE, plays)
+        with _DATA_LOCK:            # RLock: из add_history лок уже держится — вкладка безопасна
+            plays = load_plays()
+            now = time.time()
+            for t in tracks:
+                k = play_key(t)
+                if not k:
+                    continue
+                p = plays.get(k) if isinstance(plays.get(k), dict) else {}
+                ts = [x for x in (p.get("ts") or []) if isinstance(x, (int, float))]
+                ts.append(now)
+                plays[k] = {
+                    "n": int(p.get("n") or 0) + 1,
+                    "ts": ts[-PLAYS_TS_MAX:],
+                    "title": t.get("title") or t.get("name") or "",
+                    "artist": t.get("artist") or "",
+                    "type": t.get("type") or "",
+                    "id": t.get("id") or "",
+                    "path": t.get("path") or "",
+                    "url": t.get("url") or "",
+                    "thumb": t.get("thumb") or "",
+                    "lastAt": now,
+                }
+            _save(PLAYS_FILE, plays)
     except Exception:
         pass
 
@@ -493,7 +514,9 @@ def search_music(query, limit=15, src="yt"):
     if res.returncode != 0:
         return []
     out = [_entry(e) for e in json.loads(res.stdout).get("entries", [])]
-    SEARCH_CACHE[key] = (now, out)
+    with _cache_lock:
+        SEARCH_CACHE[key] = (now, out)
+        _prune_cache(SEARCH_CACHE, CACHE_TTL)   # просрочка не копится в памяти
     return filter_versions(out)
 
 
@@ -1311,24 +1334,25 @@ def save_favorites(data):
 
 def toggle_favorite(item):
     """Добавляет/убирает исполнителя или альбом из избранного. Возвращает весь список."""
-    favs = load_favorites()
     kind = str(item.get("kind") or "")
     key = str(item.get("key") or "").strip()
-    if kind not in ("artist", "album") or not key:
+    with _DATA_LOCK:                # read-modify-write под локом
+        favs = load_favorites()
+        if kind not in ("artist", "album") or not key:
+            return favs
+        pos = next((i for i, f in enumerate(favs) if f.get("kind") == kind and str(f.get("key")) == key), None)
+        if pos is not None:
+            favs.pop(pos)
+        else:
+            favs.insert(0, {
+                "kind": kind,
+                "key": key,
+                "name": str(item.get("name") or "")[:120],
+                "cover": item.get("cover") or "",
+                "sub": str(item.get("sub") or "")[:80],
+            })
+        save_favorites(favs)
         return favs
-    pos = next((i for i, f in enumerate(favs) if f.get("kind") == kind and str(f.get("key")) == key), None)
-    if pos is not None:
-        favs.pop(pos)
-    else:
-        favs.insert(0, {
-            "kind": kind,
-            "key": key,
-            "name": str(item.get("name") or "")[:120],
-            "cover": item.get("cover") or "",
-            "sub": str(item.get("sub") or "")[:80],
-        })
-    save_favorites(favs)
-    return favs
 
 
 def _ns(s):
@@ -1453,7 +1477,9 @@ def _yt_flat(query, limit=25):
             out = [e for e in json.loads(res.stdout).get("entries", []) if e.get("id")]
         except Exception:
             out = []
-    SEARCH_CACHE[key] = (now, out)
+    with _cache_lock:
+        SEARCH_CACHE[key] = (now, out)
+        _prune_cache(SEARCH_CACHE, CACHE_TTL)   # просрочка не копится в памяти
     return out
 
 
@@ -1614,7 +1640,9 @@ def artist_profile(name, ym_id=None):
             top.append(t)
     prof["top"] = top
     prof["key"] = ("ym:" + prof["ym_id"]) if prof["ym_id"] else ("n:" + _ns(prof["name"]))
-    ARTIST_CACHE[key] = (time.time(), prof)
+    with _cache_lock:
+        ARTIST_CACHE[key] = (time.time(), prof)
+        _prune_cache(ARTIST_CACHE, CACHE_TTL)   # просроченные профили не копятся в памяти
     return prof
 
 
@@ -1646,7 +1674,9 @@ def album_info(album_id):
         "type": "album",
         "key": "ym:" + str(al.id),
     }
-    ALBUM_CACHE[str(al.id)] = (time.time(), info)
+    with _cache_lock:
+        ALBUM_CACHE[str(al.id)] = (time.time(), info)
+        _prune_cache(ALBUM_CACHE, CACHE_TTL)    # просроченные альбомы не копятся в памяти
     return info
 
 
@@ -2211,18 +2241,20 @@ class Handler(BaseHTTPRequestHandler):
             if not name:
                 return self._json(400, {"error": "нет имени"})
             tracks = data.get("tracks") or []
-            pls = load_playlists()
-            for i, pl in enumerate(pls):
-                if pl.get("name") == name:
-                    pls[i]["tracks"] = tracks
-                    break
-            else:
-                pls.append({"name": name, "tracks": tracks})
-            save_playlists(pls)
+            with _DATA_LOCK:        # read-modify-write под локом: одновременные сохранения не затирают друг друга
+                pls = load_playlists()
+                for i, pl in enumerate(pls):
+                    if pl.get("name") == name:
+                        pls[i]["tracks"] = tracks
+                        break
+                else:
+                    pls.append({"name": name, "tracks": tracks})
+                save_playlists(pls)
             return self._json(200, pls)
         elif u.path == "/api/playlists/delete":
-            pls = [pl for pl in load_playlists() if pl["name"] != data.get("name")]
-            save_playlists(pls)
+            with _DATA_LOCK:
+                pls = [pl for pl in load_playlists() if pl["name"] != data.get("name")]
+                save_playlists(pls)
             return self._json(200, pls)
         elif u.path == "/api/import/m3u":
             try:
@@ -2283,20 +2315,21 @@ class Handler(BaseHTTPRequestHandler):
             tracks = data.get("tracks") if isinstance(data, dict) else data
             return self._json(200, add_history(tracks or []))
         elif u.path == "/api/settings":
-            st = load_settings()
-            proxy_changed = False
-            lb_changed = False
-            if isinstance(data, dict):
-                for k, v in data.items():
-                    if k == "wave_platforms" and isinstance(v, dict):
-                        st["wave_platforms"] = {**st["wave_platforms"], **v}
-                    else:
-                        if k == "proxy" and str(v or "").strip() != str(st.get("proxy") or "").strip():
-                            proxy_changed = True
-                        if k == "lb_token" and str(v or "").strip() != str(st.get("lb_token") or "").strip():
-                            lb_changed = True
-                        st[k] = v
-            save_settings(st)
+            with _DATA_LOCK:        # read-modify-write настроек под локом
+                st = load_settings()
+                proxy_changed = False
+                lb_changed = False
+                if isinstance(data, dict):
+                    for k, v in data.items():
+                        if k == "wave_platforms" and isinstance(v, dict):
+                            st["wave_platforms"] = {**st["wave_platforms"], **v}
+                        else:
+                            if k == "proxy" and str(v or "").strip() != str(st.get("proxy") or "").strip():
+                                proxy_changed = True
+                            if k == "lb_token" and str(v or "").strip() != str(st.get("lb_token") or "").strip():
+                                lb_changed = True
+                            st[k] = v
+                save_settings(st)
             if lb_changed:
                 d = _load_scrobble()
                 if "lb_name" in d:
@@ -2312,7 +2345,8 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/favorites/toggle":
             return self._json(200, toggle_favorite(data if isinstance(data, dict) else {}))
         elif u.path == "/api/clear/history":
-            _save(HISTORY_FILE, [])
+            with _DATA_LOCK:        # тот же файл, что и у add_history — сериализуем
+                _save(HISTORY_FILE, [])
             return self._json(200, {"ok": True})
         elif u.path == "/api/clear/cache":
             freed = 0

@@ -828,3 +828,50 @@ def test_crossfade_setting_roundtrip(server):
     assert json.loads(urllib.request.urlopen(req, timeout=5).read())["crossfade"] == 6
     st = json.loads(urllib.request.urlopen(server + "/api/settings", timeout=5).read())
     assert st["crossfade"] == 6
+
+
+def test_prune_cache_drops_expired():
+    """_prune_cache оставляет только свежие записи; мусорные записи тоже вычищаются."""
+    now = time.time()
+    cache = {"fresh": (now, [1]), "old": (now - 9999, [2]), "junk": "не кэш"}
+    tune._prune_cache(cache, 1800)
+    assert set(cache) == {"fresh"}
+
+
+def test_url_cache_pruned_on_save(tmp_path, monkeypatch):
+    """_save_url_cache пишет в файл только свежие записи: просрочка не копится в url_cache.json."""
+    now = time.time()
+    monkeypatch.setattr(tune, "URL_CACHE_FILE", tmp_path / "url_cache.json")
+    monkeypatch.setattr(tune, "URL_CACHE", {"fresh": [now, "u1"], "old": [now - 99999, "u2"]})
+    tune._save_url_cache()
+    data = json.loads((tmp_path / "url_cache.json").read_text(encoding="utf-8"))
+    assert list(data) == ["fresh"]
+
+
+def test_add_history_concurrent(tmp_path, monkeypatch):
+    """Конкурентные add_history из потоков: без дедлока и без потерянных обновлений —
+    лок сериализует read-modify-write (history.json и plays.json — во временном каталоге)."""
+    monkeypatch.setattr(tune, "HISTORY_FILE", tmp_path / "history.json")
+    monkeypatch.setattr(tune, "PLAYS_FILE", tmp_path / "plays.json")
+    errors = []
+
+    def worker(i):
+        try:
+            for j in range(10):
+                tune.add_history([{"id": f"{i}-{j}", "type": "yt", "title": f"T{i} {j}", "artist": "A"}])
+        except Exception as e:                      # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert not any(t.is_alive() for t in threads), "add_history: дедлок или зависание"
+    assert not errors, errors
+    hist = tune.load_history()
+    assert len(hist) == 40                          # 4×10 уникальных треков, кап 50 — ничего не потерялось
+    keys = {tune.play_key(t) for t in hist}
+    assert keys == {f"yt:{i}-{j}" for i in range(4) for j in range(10)}
+    plays = tune.load_plays()
+    assert len(plays) == 40 and all(p["n"] == 1 for p in plays.values())
