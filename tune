@@ -9,7 +9,7 @@
 #   tune fg          запуск в переднем плане (остановка — Ctrl+C)
 #
 # При первом запуске создаёт .venv рядом со скриптом и ставит yt-dlp
-# (+ опционально yandex-music, mutagen). Подробно — INSTALL.md.
+# (+ опционально yandex-music, mutagen). Подробно — docs/INSTALL.md.
 
 set -euo pipefail
 

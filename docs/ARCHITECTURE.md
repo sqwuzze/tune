@@ -115,7 +115,7 @@ SoundCloud (`cache/`, чистятся по возрасту), тексты (`ly
 ## API
 
 Все эндпоинты (`/api/search`, `/api/wave`, `/api/resolve`, `/api/stream`,
-`/api/settings`, …) описаны таблицей в [FEATURES.md](../FEATURES.md) —
+`/api/settings`, …) описаны таблицей в [FEATURES.md](FEATURES.md) —
 здесь их не дублируем.
 
 ## Тесты
