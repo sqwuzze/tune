@@ -73,6 +73,8 @@
   #view-title{font-size:18px; font-weight:600}
   #save-list{all:unset; cursor:pointer; color:var(--dim); font-size:13px; display:inline-flex; align-items:center; gap:6px}
   #save-list:hover{color:var(--accent)}
+  #dl-list{all:unset; cursor:pointer; color:var(--dim); font-size:13px; display:inline-flex; align-items:center; gap:6px}
+  #dl-list:hover{color:var(--accent)}
   .imp{display:flex; gap:6px; padding:2px 12px 0}
   .imp input{flex:1; min-width:0; background:var(--panel2); border:1px solid var(--line); color:var(--text); border-radius:8px; padding:8px 10px; outline:none; font-size:12px}
   .imp input:focus{border-color:var(--accent)}
@@ -130,6 +132,10 @@
   .tr button.heart:hover{color:var(--heart)}
   .tr button.heart.on{color:var(--heart)}
   .tr button.heart.on .ic{fill:currentColor}
+  .tr button.dlow.on{color:var(--accent)}
+  .tr button.dldel:hover{color:var(--heart)}
+  .dl-head{color:var(--dim); font-size:13px; padding:12px 10px 4px; display:flex; flex-direction:column; gap:4px}
+  .dl-head.dl-err{color:var(--heart)}
   .empty{color:var(--dim); padding:30px; text-align:center}
   footer{grid-column:1/3; background:var(--panel); border-top:1px solid var(--line); display:flex; align-items:stretch}
   .f-zone{display:flex; align-items:center; min-width:0}
@@ -280,6 +286,7 @@
       <button id="nav-history">История</button>
       <button id="nav-top">Топ</button>
       <button id="nav-new">Новинки</button>
+      <button id="nav-dl"><i data-ic="download"></i>Загрузки</button>
       <div class="nav-sep"></div>
       <button id="nav-settings"><i data-ic="sliders"></i>Настройки</button>
     </nav>
@@ -315,7 +322,7 @@
         <button data-src="ym">Яндекс</button>
       </div>
     </header>
-    <div class="vt-row"><div id="view-title">Поиск</div><button id="seed-btn" title="Выбрать треки и собрать свою волну" style="display:none"><i data-ic="zap"></i>свою волну</button><button id="save-list" title="Сохранить текущий список в плейлист"><i data-ic="save"></i>сохранить список</button></div>
+    <div class="vt-row"><div id="view-title">Поиск</div><button id="seed-btn" title="Выбрать треки и собрать свою волну" style="display:none"><i data-ic="zap"></i>свою волну</button><button id="save-list" title="Сохранить текущий список в плейлист"><i data-ic="save"></i>сохранить список</button><button id="dl-list" title="Скачать текущий список для оффлайна" style="display:none"><i data-ic="download"></i>скачать список</button></div>
     <div id="wave-screen">
       <div id="wave-hint"><i data-ic="heart"></i>моя волна · бесконечная</div>
       <img id="wave-cover" alt="">
@@ -555,7 +562,7 @@ async function startWave(){
   playAt(tracks, 0);
 }
 function markNav(v){
-  const map = {wave:"nav-wave", local:"nav-local", likes:"nav-likes", history:"nav-history", top:"nav-top", new:"nav-new", settings:"nav-settings"};
+  const map = {wave:"nav-wave", local:"nav-local", likes:"nav-likes", history:"nav-history", top:"nav-top", new:"nav-new", dl:"nav-dl", settings:"nav-settings"};
   Object.keys(map).forEach(k => { const el = $("#" + map[k]); if(el) el.classList.toggle("on", k === v); });
 }
 function showWaveScreen(on){
@@ -630,7 +637,7 @@ async function addToPlaylist(t){
 
 /* ---------- списки ---------- */
 function setViewTitle(t){ $("#view-title").textContent = t; setSaveBtn(false); }
-function setSaveBtn(on){ $("#save-list").style.display = on ? "" : "none"; }
+function setSaveBtn(on){ $("#save-list").style.display = on ? "" : "none"; $("#dl-list").style.display = on ? "" : "none"; }
 function trackLi(t, i, list){
   const li = document.createElement("li");
   const key = t.id || t.url || t.path || (t.title || t.name) + "#" + i;
@@ -640,9 +647,14 @@ function trackLi(t, i, list){
   const thumbSrc = t.thumb || t.cover || "";
   const img = thumbSrc ? `<img src="${thumbSrc}" loading="lazy">` : `<div class="ph">${ic("music")}</div>`;
   const heart = `<button class="act heart ${likedIds.has(lk) ? "on" : ""}" title="В лайки">${ic("heart")}</button>`;
-  const radio = t.id ? `<button class="act rad" title="Радио от трека">${ic("wave")}</button>` : "";
+  const radio = t.id && t.type !== "dl" ? `<button class="act rad" title="Радио от трека">${ic("wave")}</button>` : "";
   const nxt = `<button class="act nxt" title="Играть следующим"><svg viewBox="0 0 24 24"><line x1="12" y1="4" x2="12" y2="14"/><polyline points="7.5 9.5 12 14 16.5 9.5"/><line x1="6" y1="19" x2="18" y2="19"/></svg></button>`;
-  li.innerHTML = `${img}<div class="t-info"><div class="t-title"></div><div class="t-artist${t.artist ? " lnk" : ""}"></div></div><span class="t-dur">${t.durText || ""}</span>${nxt}${radio}${heart}<button class="act add" title="В плейлист">${ic("plus")}</button>`;
+  const hasDl = !!t.url && t.type !== "local";
+  const dlOn = hasDl && dlKeys.has(dlKeyOf(t));
+  const dlb = t.type === "dl"
+    ? `<button class="act dldel" title="Удалить скачанный трек">${ic("trash")}</button>`
+    : hasDl ? `<button class="act dlow${dlOn ? " on" : ""}" data-k="${esc(dlKeyOf(t))}" title="${dlOn ? "уже скачано — играет с диска" : "скачать для оффлайна"}">${ic("download")}</button>` : "";
+  li.innerHTML = `${img}<div class="t-info"><div class="t-title"></div><div class="t-artist${t.artist ? " lnk" : ""}"></div></div><span class="t-dur">${t.durText || ""}</span>${nxt}${radio}${heart}<button class="act add" title="В плейлист">${ic("plus")}</button>${dlb}`;
   li.querySelector(".t-title").textContent = t.title || t.name;
   const ae = li.querySelector(".t-artist");
   ae.textContent = t.artist || (t.type === "local" ? "локальный файл" : "");
@@ -658,6 +670,10 @@ function trackLi(t, i, list){
   li.querySelector(".nxt").onclick = e => { e.stopPropagation(); playNextInQueue(t); };
   const rb = li.querySelector(".rad");
   if(rb) rb.onclick = e => { e.stopPropagation(); radioFrom(t); };
+  const dlw = li.querySelector(".dlow");
+  if(dlw) dlw.onclick = e => { e.stopPropagation(); downloadTracks([t]); };
+  const dld = li.querySelector(".dldel");
+  if(dld) dld.onclick = e => { e.stopPropagation(); deleteDownload(t); };
   return li;
 }
 function fillList(ul, list, emptyMsg){
@@ -724,6 +740,8 @@ async function playAt(list, i, opts){
   if($("#lyr-panel").classList.contains("open")) loadLyricsForCurrent();   // новый трек — новый текст
   if(t.type === "local"){
     audio.src = "/api/localfile?p=" + encodeURIComponent(t.path);
+  } else if(t.type === "dl"){
+    audio.src = "/api/downloads/file?f=" + encodeURIComponent(t.file);   // скачано оффлайн — играет с диска
   } else if(t.type === "ym"){
     status("получаю поток…");
     audio.src = "/api/ym/stream?id=" + encodeURIComponent(t.id);
@@ -914,6 +932,89 @@ function scrobTrack(t, nowPlaying){
   api("/api/scrobble", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)}).catch(()=>{});
 }
 
+/* ---------- оффлайн-загрузки: скачивание треков и плейлистов на диск ---------- */
+let dlState = {items: [], active: {}, queued: [], errors: {}};   // состояние бэкенда: манифест, очередь, активное, ошибки
+let dlKeys = new Set();          // ключи уже скачанных треков — чтобы кнопка «скачать» подсвечивалась
+let dlTimer = null;              // опрос прогресса, пока открыта вкладка «Загрузки»
+let dlLastSig = "";              // подпись последнего кадра — не перерисовываем без изменений
+const dlKeyOf = t => {           // как _cache_key на бэкенде: id видео из ссылки, иначе вся ссылка
+  const m = /(?:v=|\/videos\/|embed\/|youtu\.be\/)([A-Za-z0-9_-]{11})/.exec(t.url || "");
+  return m ? m[1] : (t.url || "");
+};
+async function loadDlState(){
+  try{
+    dlState = await api("/api/downloads");
+    dlKeys = new Set((dlState.items || []).map(i => i.key));
+  }catch{
+    dlState = {items: [], active: {}, queued: [], errors: {}};
+    dlKeys = new Set();
+  }
+}
+function refreshDlBtns(){        // подсветка «уже скачано» в текущем списке — без полной перерисовки
+  document.querySelectorAll("#tracks .dlow").forEach(b => {
+    const on = dlKeys.has(b.dataset.k);
+    b.classList.toggle("on", on);
+    b.title = on ? "уже скачано — играет с диска" : "скачать для оффлайна";
+  });
+}
+async function downloadTracks(tracks){
+  tracks = (tracks || []).filter(t => t && t.url && t.type !== "local");
+  if(!tracks.length){ status("в этом списке нечего скачивать — только YouTube/SoundCloud"); return; }
+  const todo = tracks.filter(t => !dlKeys.has(dlKeyOf(t)));
+  if(!todo.length){ status("всё из списка уже скачано"); return; }
+  let r = null;
+  try{ r = await api("/api/downloads", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({tracks: todo})}); }catch{}
+  await loadDlState();
+  status(r && r.queued ? `в очереди на скачивание: ${r.queued}` : "скачивание не поставилось");
+  if(view === "dl") renderDownloads();
+  else refreshDlBtns();
+}
+async function deleteDownload(t){
+  if(!confirm(`Удалить скачанный трек «${t.title || t.artist || t.id}» с диска?`)) return;
+  await api("/api/downloads/delete", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({key: t.id})}).catch(()=>{});
+  await loadDlState();
+  status("скачивание удалено");
+  if(view === "dl") renderDownloads();
+  else refreshDlBtns();
+}
+async function renderDownloads(){
+  clearTimeout(dlTimer);
+  if(view !== "dl") return;
+  setViewTitle("Загрузки");
+  await loadDlState();
+  const st = dlState;
+  const sig = JSON.stringify([st.active && st.active.key || "", st.queued.length,
+                              st.items.map(i => i.key + ":" + (i.size || 0)), st.errors]);
+  if(sig !== dlLastSig){
+    dlLastSig = sig;
+    const ul = $("#tracks");
+    ul.innerHTML = "";
+    const bits = [];
+    if(st.active && st.active.key) bits.push(`⬇ качается: ${st.active.title || st.active.artist || st.active.key}`);
+    if(st.queued.length) bits.push(`в очереди ещё: ${st.queued.length}`);
+    if(bits.length){
+      const h = document.createElement("li");
+      h.className = "dl-head";
+      h.innerHTML = bits.map(esc).join("<br>");
+      ul.appendChild(h);
+    }
+    Object.entries(st.errors || {}).forEach(([k, e]) => {
+      const h = document.createElement("li");
+      h.className = "dl-head dl-err";
+      h.textContent = `ошибка скачивания (${k}): ${e}`;
+      ul.appendChild(h);
+    });
+    const list = (st.items || []).map(e => ({
+      id: e.key, type: "dl", title: e.title, artist: e.artist, album: e.album,
+      duration: e.duration, durText: e.duration ? fmt(e.duration) : "", file: e.file,
+    }));
+    if(list.length) fillList(ul, list, "");
+    else if(!bits.length && !Object.keys(st.errors || {}).length)
+      ul.innerHTML = `<li class="empty">пока ничего не скачано — нажми ⬇ у трека или «скачать список», и трек уедет на диск: играть можно будет без интернета</li>`;
+  }
+  if((st.active && st.active.key) || st.queued.length) dlTimer = setTimeout(renderDownloads, 2500);
+}
+
 /* ---------- импорт по ссылке и сохранение списков ---------- */
 $("#imp-go").onclick = async () => {
   const url = $("#imp-url").value.trim();
@@ -935,6 +1036,7 @@ $("#save-list").onclick = async () => {
   playlists = await api("/api/playlists/save", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({name, tracks: curTracks})});
   renderPlaylists(); status(`Сохранено в «${name}»`);
 };
+$("#dl-list").onclick = () => downloadTracks(curTracks);
 
 /* ---------- поиск, источники, виды ---------- */
 let deb;
@@ -1286,6 +1388,7 @@ async function renderSettings(){
         <div class="set-h">${ic("database")}Данные</div>
         <div class="set-row">История: ${stats.history} · Лайки: ${stats.likes} · Плейлисты: ${stats.playlists}</div>
         <div class="set-row">Кэш треков: ${stats.cache_files} файлов (${stats.cache_mb} МБ) · ссылок потоков: ${stats.url_cache}</div>
+        <div class="set-row">Скачано оффлайн: ${stats.downloads} файлов (${stats.downloads_mb} МБ) · вкладка «Загрузки»</div>
         <div class="set-row">
           <button id="clr-hist" class="set-btn">${ic("trash")}очистить историю</button>
           <button id="clr-cache" class="set-btn">${ic("trash")}очистить кэш</button>
@@ -1374,6 +1477,7 @@ $("#nav-likes").onclick  = () => { waveMode = false; setView("likes"); };
 $("#nav-history").onclick = () => { waveMode = false; setView("history"); };
 $("#nav-top").onclick    = () => { waveMode = false; setView("top"); };
 $("#nav-new").onclick    = () => { waveMode = false; setView("new"); };
+$("#nav-dl").onclick     = () => { waveMode = false; setView("dl"); };
 $("#nav-settings").onclick = () => { waveMode = false; setView("settings"); };
 async function setView(v){
   showWaveScreen(false);
@@ -1386,6 +1490,7 @@ async function setView(v){
   else if(v === "history"){ await loadHistory(); setViewTitle("История · последние 50"); renderTracks(history); }
   else if(v === "top"){ await renderTop(); }
   else if(v === "new"){ setViewTitle("Новинки от избранных"); await renderNew(); }
+  else if(v === "dl"){ await renderDownloads(); }
   else if(v === "settings"){ await renderSettings(); }
   else { setViewTitle("Поиск"); $("#tracks").innerHTML = `<li class="empty">введи запрос сверху</li>`; setSaveBtn(false); }
 }
@@ -1701,7 +1806,7 @@ function highlightLrc(force){
   if(el){ el.classList.add("on"); el.scrollIntoView({block: "center", behavior: force ? "auto" : "smooth"}); }
 }
 
-loadLikes(); loadPlaylists(); loadFavs(); refreshScrob();
+loadLikes(); loadPlaylists(); loadFavs(); refreshScrob(); loadDlState();
 restorePlayer();
 api("/api/settings").then(st => {
   settings = st;

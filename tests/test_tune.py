@@ -1,10 +1,12 @@
-"""Тесты tune: волна, совпадение имён, локальные пути, M3U, статистика, обход cachefile, скробблинг.
+"""Тесты tune: волна, совпадение имён, локальные пути, M3U, статистика, обход cachefile,
+скробблинг, оффлайн-скачивания.
 
 Запуск: .venv/bin/python -m pytest tests/ -q
 Переменные окружения выставляются до импорта tune — он читает их на уровне модуля.
 """
 import hashlib
 import os
+import subprocess
 import sys
 import json
 import socket
@@ -685,3 +687,132 @@ def test_settings_lfm_lb_roundtrip_and_lb_name_reset(server):
             tune.SCROBBLE_FILE.unlink(missing_ok=True)
         else:
             tune.SCROBBLE_FILE.write_text(orig_scrob)
+
+
+# ---------- оффлайн-скачивания (оффлайн: yt-dlp и сеть не трогаем) ----------
+
+@pytest.fixture
+def dl_env(tmp_path, monkeypatch):
+    """Изолированные DL_DIR/DL_FILE и чистое состояние загрузок; поток-скачиватель не стартует."""
+    monkeypatch.setattr(tune, "DL_DIR", tmp_path / "downloads")
+    monkeypatch.setattr(tune, "DL_FILE", tmp_path / "downloads.json")
+    monkeypatch.setattr(tune, "_DL", {})
+    monkeypatch.setattr(tune, "_DL_QUEUE", [])
+    monkeypatch.setattr(tune, "_DL_ACTIVE", {})
+    monkeypatch.setattr(tune, "_DL_ERRORS", {})
+    monkeypatch.setattr(tune, "_dl_thread_start", lambda: None)
+    return tmp_path
+
+
+def test_dl_enqueue_filters_and_dedup(dl_env):
+    """Не-http и мусор пропускаются; тот же трек с разных ссылок — один ключ, повтор отсевается."""
+    added = tune.dl_enqueue([
+        {"url": "https://www.youtube.com/watch?v=aaaaaaaaaaa", "title": "A"},
+        {"url": "https://music.youtube.com/watch?v=aaaaaaaaaaa&list=x"},   # тот же ключ
+        {"url": "not-a-url"},
+        "мусор",
+    ])
+    assert added == 1
+    assert tune._DL_QUEUE[0]["key"] == "aaaaaaaaaaa"
+    assert tune.dl_enqueue([{"url": "https://youtu.be/aaaaaaaaaaa"}]) == 0   # уже в очереди
+
+
+def test_dl_delete_removes_file_and_entries(dl_env):
+    d = dl_env / "downloads"
+    d.mkdir()
+    (d / "k1.m4a").write_bytes(b"abc")
+    tune._DL["k1"] = {"key": "k1", "file": "k1.m4a", "size": 3, "ts": 1}
+    tune._DL_QUEUE.append({"key": "k1", "url": "u"})
+    tune._DL_QUEUE.append({"key": "k2", "url": "u2"})
+    tune._DL_ERRORS["k1"] = "старая ошибка"
+    assert tune.dl_delete("k1") is True
+    assert "k1" not in tune._DL and "k1" not in tune._DL_ERRORS
+    assert [q["key"] for q in tune._DL_QUEUE] == ["k2"]        # из очереди — вычеркнут
+    assert not (d / "k1.m4a").exists()
+    assert tune.dl_delete("nosuch") is False
+
+
+def test_dl_download_success_and_manifest_roundtrip(dl_env, monkeypatch):
+    """Успех yt-dlp → запись в манифест; переживает «перезапуск»; без файла — выбрасывается."""
+    d = dl_env / "downloads"
+    d.mkdir()
+    f = d / "vid123.m4a"
+    f.write_bytes(b"0123456789")
+    monkeypatch.setattr(tune, "ytdlp", lambda args, timeout=90:
+                        subprocess.CompletedProcess(args, 0, stdout=str(f) + "\n", stderr=""))
+    tune._dl_download({"key": "vid123", "url": "https://youtu.be/vid123",
+                       "title": "Song", "artist": "Band", "duration": 200})
+    ent = tune._DL["vid123"]
+    assert ent["file"] == "vid123.m4a" and ent["size"] == 10
+    assert ent["title"] == "Song" and ent["artist"] == "Band" and ent["duration"] == 200
+    tune._load_downloads()                       # запись переживает перезапуск сервера
+    assert tune._DL["vid123"]["size"] == 10
+    f.unlink()
+    tune._load_downloads()                       # файл удалили вручную — запись молча пропадает
+    assert "vid123" not in tune._DL
+
+
+def test_dl_download_failure_records_error(dl_env, monkeypatch):
+    monkeypatch.setattr(tune, "ytdlp", lambda args, timeout=90:
+                        subprocess.CompletedProcess(args, 1, stdout="", stderr="ERROR: no such video"))
+    tune._dl_download({"key": "bad", "url": "https://youtu.be/bad"})
+    assert "no such video" in tune._DL_ERRORS["bad"]
+    assert "bad" not in tune._DL
+
+
+def test_resolve_audio_prefers_download(dl_env, monkeypatch):
+    """Скачанный трек играется с диска без сети; refresh=1 манифест пропускает."""
+    tune._DL["aaaaaaaaaaa"] = {"key": "aaaaaaaaaaa", "file": "aaaaaaaaaaa.m4a"}
+    url = tune.resolve_audio("https://www.youtube.com/watch?v=aaaaaaaaaaa")
+    assert url == "/api/downloads/file?f=aaaaaaaaaaa.m4a"
+    monkeypatch.setattr(tune, "_yt_stream", lambda u: None)   # заглушка вместо сети
+    assert tune.resolve_audio("https://www.youtube.com/watch?v=aaaaaaaaaaa", refresh=True) is None
+
+
+def test_downloads_file_endpoint(server, dl_env):
+    """GET /api/downloads/file: нет файла и обход ../ → 404; есть → содержимое с Range."""
+    try:
+        urllib.request.urlopen(server + "/api/downloads/file?f=nope.m4a", timeout=5)
+        assert False, "принял несуществующий файл"
+    except urllib.error.HTTPError as e:
+        assert e.code == 404
+    try:
+        urllib.request.urlopen(server + "/api/downloads/file?f=" + urllib.parse.quote("../../secret.txt"), timeout=5)
+        assert False, "обход downloads/file сработал!"
+    except urllib.error.HTTPError as e:
+        assert e.code == 404
+    (dl_env / "downloads").mkdir(parents=True, exist_ok=True)
+    (dl_env / "downloads" / "t.m4a").write_bytes(b"0123456789")
+    req = urllib.request.Request(server + "/api/downloads/file?f=t.m4a", headers={"Range": "bytes=2-4"})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        assert r.status == 206 and r.read() == b"234"
+
+
+def test_downloads_post_and_delete(server, dl_env):
+    def post(path, body):
+        req = urllib.request.Request(server + path, data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        return json.loads(urllib.request.urlopen(req, timeout=5).read())
+
+    st = json.loads(urllib.request.urlopen(server + "/api/downloads", timeout=5).read())
+    assert st == {"items": [], "active": {}, "queued": [], "errors": {}}
+    assert post("/api/downloads", {"url": "ftp://x/y"}) == {"ok": True, "queued": 0}   # не http
+    assert post("/api/downloads", {"tracks": [{"url": "https://youtu.be/aaaaaaaaaaa", "title": "T"}]}) \
+        == {"ok": True, "queued": 1}
+    try:
+        post("/api/downloads/delete", {})
+        assert False, "принял удаление без ключа"
+    except urllib.error.HTTPError as e:
+        assert e.code == 400
+    assert post("/api/downloads/delete", {"key": "aaaaaaaaaaa"}) == {"ok": False}   # не скачан, но из очереди убран
+    assert tune._DL_QUEUE == []
+
+
+def test_stream_serves_downloaded_file(server, dl_env, monkeypatch):
+    """/api/stream: резолв вернул локальный скачанный файл — отдаётся с диска (ветка кэша)."""
+    (dl_env / "downloads").mkdir(parents=True, exist_ok=True)
+    (dl_env / "downloads" / "t.m4a").write_bytes(b"hello")
+    monkeypatch.setattr(tune, "resolve_audio", lambda *a, **k: "/api/downloads/file?f=t.m4a")
+    req = urllib.request.Request(server + "/api/stream?v=" + urllib.parse.quote("https://youtu.be/ccccccccccc"))
+    with urllib.request.urlopen(req, timeout=10) as r:
+        assert r.read() == b"hello"

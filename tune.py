@@ -4,6 +4,7 @@
 Источники: YouTube Music и SoundCloud (через yt-dlp), локальные файлы.
 «Моя волна» — радио, накрученное из лайкнутых треков (RD-плейлисты).
 Скробблинг: Last.fm и ListenBrainz (по желанию, ключи — в настройках).
+Оффлайн: скачивание треков и плейлистов на диск (⬇ в списке треков).
 Бэкенд: только стандартная библиотека.
 """
 import hashlib
@@ -32,7 +33,7 @@ try:                       # опционально: метаданные и о�
 except ImportError:
     MutagenFile = None
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 HOST = os.getenv("TUNE_HOST", "127.0.0.1")   # TUNE_HOST=0.0.0.0 — доступ из локальной сети
 try:
@@ -854,6 +855,154 @@ def scrobble_send(track, now_playing=False):
     return res
 
 
+# ---------- оффлайн-скачивания: треки на диск, играются без интернета ----------
+
+DL_DIR = CONFIG_DIR / "downloads"
+DL_FILE = CONFIG_DIR / "downloads.json"
+_DL: dict = {}                 # ключ трека (как _cache_key) → {title, artist, album, duration, file, size, ts}
+_DL_LOCK = threading.Lock()
+_DL_QUEUE: list = []           # треки в очереди на скачивание
+_DL_ACTIVE: dict = {}          # сейчас качается ({}, если ничего)
+_DL_ERRORS: dict = {}          # ключ → текст последней ошибки (для интерфейса)
+_DL_THREAD = None
+_DL_RUNNING = False            # под _DL_LOCK: поток-скачиватель работает (надёжнее is_alive при выходе потока)
+
+
+def _load_downloads():
+    global _DL
+    try:
+        data = json.loads(DL_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        data = {}
+    _DL = {}
+    if isinstance(data, dict):
+        for k, v in data.items():
+            # запись без файла на диске (удалили вручную) — молча выбрасываем
+            if isinstance(v, dict) and v.get("file") and (DL_DIR / os.path.basename(v["file"])).is_file():
+                _DL[k] = v
+
+
+def _save_downloads():
+    try:
+        _save_atomic(DL_FILE, _DL, indent=None)
+    except Exception:
+        pass
+
+
+def dl_state():
+    """Манифест + очередь + активное + ошибки — одним ответом для интерфейса."""
+    with _DL_LOCK:
+        return {
+            "items": sorted(_DL.values(), key=lambda v: -(v.get("ts") or 0)),
+            "active": dict(_DL_ACTIVE),
+            "queued": [dict(q) for q in _DL_QUEUE],
+            "errors": dict(_DL_ERRORS),
+        }
+
+
+def dl_enqueue(tracks):
+    """Поставить треки в очередь на скачивание. Повторы и не-http ссылки пропускаются.
+    Возвращает число добавленных."""
+    added = 0
+    with _DL_LOCK:
+        for t in tracks or []:
+            if not isinstance(t, dict):
+                continue
+            url = t.get("url") or ""
+            if not _http_url(url):
+                continue
+            key = _cache_key(url)
+            if key in _DL or _DL_ACTIVE.get("key") == key or any(q.get("key") == key for q in _DL_QUEUE):
+                continue
+            _DL_QUEUE.append({"key": key, "url": url,
+                              "title": t.get("title") or "", "artist": t.get("artist") or "",
+                              "duration": t.get("duration")})
+            added += 1
+    if added:
+        _dl_thread_start()
+    return added
+
+
+def dl_delete(key):
+    """Убрать трек с диска и из манифеста; из очереди — если ещё не скачался."""
+    with _DL_LOCK:
+        ent = _DL.pop(key, None)
+        _DL_ERRORS.pop(key, None)
+        _DL_QUEUE[:] = [q for q in _DL_QUEUE if q.get("key") != key]
+    if ent:
+        try:
+            (DL_DIR / os.path.basename(ent.get("file") or "")).unlink()
+        except Exception:
+            pass
+        _save_downloads()
+    return bool(ent)
+
+
+def _dl_thread_start():
+    global _DL_THREAD, _DL_RUNNING
+    with _DL_LOCK:
+        if _DL_RUNNING:
+            return
+        _DL_RUNNING = True
+        _DL_THREAD = threading.Thread(target=_dl_worker, daemon=True)
+        _DL_THREAD.start()
+
+
+def _dl_worker():
+    """Один поток качает очередь последовательно — не душим yt-dlp пачкой процессов."""
+    global _DL_ACTIVE, _DL_RUNNING
+    while True:
+        with _DL_LOCK:
+            if not _DL_QUEUE:
+                _DL_ACTIVE = {}
+                _DL_RUNNING = False
+                return
+            _DL_ACTIVE = _DL_QUEUE.pop(0)
+        job = _DL_ACTIVE
+        try:
+            _dl_download(job)
+        except Exception as e:  # noqa: BLE001
+            with _DL_LOCK:
+                _DL_ERRORS[job.get("key")] = str(e)[:200]
+        finally:
+            with _DL_LOCK:
+                _DL_ACTIVE = {}
+
+
+def _dl_download(job):
+    """Один трек через yt-dlp в DL_DIR (m4a, лучшее качество); успех → запись в манифест."""
+    key = job.get("key")
+    DL_DIR.mkdir(parents=True, exist_ok=True)
+    res = ytdlp(["-f", "bestaudio/best", "-x", "--audio-format", "m4a", "--audio-quality", "0",
+                 "--no-playlist", "-o", str(DL_DIR / "%(id)s.%(ext)s"),
+                 "--print", "after_move:filepath", job.get("url") or ""], timeout=900)
+    path = None
+    for line in reversed((res.stdout or "").strip().splitlines()):
+        line = line.strip()
+        if line.endswith(".m4a") and os.path.exists(line):   # путь yt-dlp; свежий файл — не чужой при гонках
+            path = line
+            break
+    if not path:
+        tail = (res.stderr or "").strip().splitlines()
+        with _DL_LOCK:
+            _DL_ERRORS[key] = (tail[-1].strip() if tail else "yt-dlp не скачал трек")[:200]
+        return
+    meta = _read_tags(Path(path))
+    with _DL_LOCK:
+        _DL[key] = {
+            "key": key,
+            "title": (job.get("title") or meta.get("title") or "").strip(),
+            "artist": (job.get("artist") or meta.get("artist") or "").strip(),
+            "album": meta.get("album") or "",
+            "duration": job.get("duration") or meta.get("duration"),
+            "file": os.path.basename(path),
+            "size": os.path.getsize(path),
+            "ts": int(time.time()),
+        }
+        _DL_ERRORS.pop(key, None)
+    _save_downloads()
+
+
 # ---------- мультисервисная волна: лайки → похожие треки на всех площадках ----------
 _UA = "Mozilla/5.0 (X11; Linux x86_64) Firefox/143.0"
 _sc_cid = {"id": None}
@@ -1630,8 +1779,14 @@ def _sc_resolve(video_url):
 
 
 def resolve_audio(video_url, title=None, artist=None, refresh=False):
-    """Ссылка на аудиопоток. Кэш на диске; SoundCloud — через файл-кэш; промах — фолбэк-поиск."""
+    """Ссылка на аудиопоток. Скачанное оффлайн — играем с диска; иначе кэш ссылок,
+    SoundCloud — через файл-кэш; промах — фолбэк-поиск."""
     key = _cache_key(video_url)
+    if not refresh:
+        with _DL_LOCK:
+            ent = _DL.get(key)
+        if ent:
+            return "/api/downloads/file?f=" + urllib.parse.quote(os.path.basename(ent["file"]))
     now = time.time()
     if not refresh:
         with _cache_lock:
@@ -1953,6 +2108,8 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/stats":
             sc_files = [f for f in SC_CACHE_DIR.glob("*") if f.is_file()] if SC_CACHE_DIR.exists() else []
             sc_bytes = sum(f.stat().st_size for f in sc_files)
+            dl_files = [f for f in DL_DIR.glob("*") if f.is_file()] if DL_DIR.exists() else []
+            dl_bytes = sum(f.stat().st_size for f in dl_files)
             with _cache_lock:
                 url_cache_n = len(URL_CACHE)
             self._json(200, {
@@ -1962,6 +2119,8 @@ class Handler(BaseHTTPRequestHandler):
                 "cache_files": len(sc_files),
                 "cache_mb": round(sc_bytes / 1e6, 1),
                 "url_cache": url_cache_n,
+                "downloads": len(dl_files),
+                "downloads_mb": round(dl_bytes / 1e6, 1),
             })
         elif u.path == "/api/resolve":
             vurl = (q.get("v") or [""])[0]
@@ -2026,6 +2185,14 @@ class Handler(BaseHTTPRequestHandler):
             name = os.path.basename((q.get("f") or [""])[0])   # basename — защита от ../
             p = (SC_CACHE_DIR / name).resolve()
             if SC_CACHE_DIR.resolve() not in p.parents or not p.is_file():
+                return self._json(404, {"error": "нет такого файла"})
+            self._serve_audio(p)
+        elif u.path == "/api/downloads":
+            self._json(200, dl_state())
+        elif u.path == "/api/downloads/file":
+            name = os.path.basename((q.get("f") or [""])[0])   # basename — защита от ../
+            p = (DL_DIR / name).resolve()
+            if not DL_DIR.exists() or DL_DIR.resolve() not in p.parents or not p.is_file():
                 return self._json(404, {"error": "нет такого файла"})
             self._serve_audio(p)
         else:
@@ -2096,6 +2263,16 @@ class Handler(BaseHTTPRequestHandler):
             # тело: {title, artist, album?, duration, timestamp?, nowPlaying?}
             t = data if isinstance(data, dict) else {}
             return self._json(200, scrobble_send(t, now_playing=bool(t.get("nowPlaying"))))
+        elif u.path == "/api/downloads":
+            # тело: один трек {url, title, ...} или список {tracks: [...]} (плейлист)
+            d = data if isinstance(data, dict) else {}
+            tracks = d.get("tracks") if isinstance(d.get("tracks"), list) else [d]
+            return self._json(200, {"ok": True, "queued": dl_enqueue(tracks)})
+        elif u.path == "/api/downloads/delete":
+            key = (data.get("key") or "").strip() if isinstance(data, dict) else ""
+            if not key:
+                return self._json(400, {"error": "нет ключа трека"})
+            return self._json(200, {"ok": dl_delete(key)})
         elif u.path == "/api/likes/save":
             tracks = data.get("tracks") if isinstance(data, dict) else data
             save_likes(tracks or [])
@@ -2186,10 +2363,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(502, {"error": "резолв не удался: %s" % e})
         if not url:
             return self._json(502, {"error": "не удалось получить поток"})
-        if url.startswith("/api/cachefile?f="):        # SoundCloud уже скачан в кэш — это локальный файл
+        if url.startswith("/api/cachefile?f=") or url.startswith("/api/downloads/file?f="):
+            # уже скачано (кэш SoundCloud или оффлайн-скачивание) — это локальный файл
+            base = SC_CACHE_DIR if url.startswith("/api/cachefile") else DL_DIR
             name = os.path.basename(urllib.parse.unquote(url.split("=", 1)[1]))
-            p = (SC_CACHE_DIR / name).resolve()
-            if SC_CACHE_DIR.resolve() not in p.parents or not p.is_file():
+            p = (base / name).resolve()
+            if base.resolve() not in p.parents or not p.is_file():
                 return self._json(404, {"error": "нет такого файла"})
             return self._serve_audio(p)
         host = urllib.parse.urlsplit(url).hostname or ""
@@ -2294,6 +2473,7 @@ def _local_ip():
 
 def main():
     _load_url_cache()
+    _load_downloads()
     if not Path(YTDLP).exists():
         print(f"tune: yt-dlp не найден — установите (pip install yt-dlp) или скачайте с "
               f"https://github.com/yt-dlp/yt-dlp/releases")
