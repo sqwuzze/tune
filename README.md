@@ -1,5 +1,11 @@
 # tune ∿
 
+[![CI](https://github.com/sqwuzze/tune/actions/workflows/tests.yml/badge.svg)](https://github.com/sqwuzze/tune/actions/workflows/tests.yml)
+[![Release](https://img.shields.io/github/v/release/sqwuzze/tune)](https://github.com/sqwuzze/tune/releases)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Code size](https://img.shields.io/github/languages/code-size/sqwuzze/tune)](https://github.com/sqwuzze/tune)
+
 Лёгкий локальный музыкальный плеер. Один Python-файл бэкенда (только стандартная
 библиотека) и один HTML-файл фронтенда — без фреймворков, сборки и базы данных.
 
@@ -13,6 +19,20 @@
 Данные (лайки, плейлисты, история, кэш) лежат в `~/.config/tune` обычными JSON-файлами.
 
 ![tune — скриншот](screenshot.png)
+
+## Оглавление
+
+- [Установка и запуск](#установка-и-запуск)
+- [Возможности](#возможности)
+- [Требования](#требования)
+- [Тесты](#тесты)
+- [Автозапуск](#автозапуск)
+- [Настройки](#настройки)
+- [Доступ через прокси](#доступ-через-прокси)
+- [Доступ с других устройств (друг с Windows и т.п.)](#доступ-с-других-устройств-друг-с-windows-и-тп)
+- [Как это устроено](#как-это-устроено)
+- [Ограничения](#ограничения)
+- [Лицензия](#лицензия)
 
 ## Установка и запуск
 
@@ -217,6 +237,10 @@ sudo ufw allow 8787/tcp        # или: sudo firewall-cmd --add-port=8787/tcp -
   `install.sh` написан на POSIX sh, поэтому его можно выполнять через
   `curl ... | sh` при любом `/bin/sh`); на Windows то же делает
   `start-tune.bat`.
+
+Более подробная карта кода и поток звука — в
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); история версий — в
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Ограничения
 
