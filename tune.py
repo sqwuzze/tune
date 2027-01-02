@@ -34,7 +34,7 @@ try:                       # опционально: метаданные и о�
 except ImportError:
     MutagenFile = None
 
-__version__ = "1.5.3"
+__version__ = "1.6.0"
 
 HOST = os.getenv("TUNE_HOST", "127.0.0.1")   # TUNE_HOST=0.0.0.0 — доступ из локальной сети
 try:
@@ -104,6 +104,44 @@ def _save_url_cache():
     except Exception:
         pass
 
+def yt_dlp_age_days(site_dir):
+    """Сколько дней установлен yt-dlp (по mtime его dist-info в site_dir) или None,
+    если не найдено. Нужно для предупреждения «yt-dlp устарел» при старте."""
+    best = None
+    try:
+        for d in Path(site_dir).glob("yt_dlp-*.dist-info"):
+            try:
+                mt = d.stat().st_mtime
+            except OSError:
+                continue
+            if best is None or mt > best:
+                best = mt
+    except OSError:
+        return None
+    if best is None:
+        return None
+    return max(0, int((time.time() - best) // 86400))
+
+
+def _ytdlp_install_age():
+    """Возраст установки yt-dlp в днях: ищем dist-info в venv сервера и рядом с самим
+    бинарником. None — метаданных нет (например, системная установка без dist-info):
+    тогда при старте просто молчим, угадывать не будем."""
+    candidates = []
+    if sys.prefix != sys.base_prefix:                       # сервер запущен из venv
+        if os.name == "nt":
+            candidates.append(Path(sys.prefix) / "Lib" / "site-packages")
+        else:
+            candidates += sorted((Path(sys.prefix) / "lib").glob("python*/site-packages"))
+    env = Path(YTDLP).resolve().parent.parent               # .../bin/yt-dlp → корень окружения
+    if os.name == "nt":
+        candidates.append(env / "Lib" / "site-packages")
+    else:
+        candidates += sorted((env / "lib").glob("python*/site-packages"))
+    ages = [a for a in (yt_dlp_age_days(d) for d in candidates) if a is not None]
+    return min(ages) if ages else None                      # самая свежая установка
+
+
 def _find_ytdlp():
     """yt-dlp: сначала из venv, в котором запущен сервер (иначе системныйyt-dlp
     из PATH затенял бы свежий), затем PATH, рядом со скриптом, из ~/.local/bin."""
@@ -127,6 +165,7 @@ YTDLP = _find_ytdlp()
 INDEX_HTML = Path(__file__).parent / "index.html"
 SC_CACHE_DIR = CONFIG_DIR / "cache"
 _YT_SEM = threading.Semaphore(4)          # не даём yt-dlp-процессам душить сеть/cpu
+_YTDLP_MAX_AGE_DAYS = 30                  # старше — при старте предупреждаем обновить
 
 
 def get_proxy():
@@ -2515,6 +2554,11 @@ def main():
     if not Path(YTDLP).exists():
         print(f"tune: yt-dlp не найден — установите (pip install yt-dlp) или скачайте с "
               f"https://github.com/yt-dlp/yt-dlp/releases")
+    else:
+        age = _ytdlp_install_age()
+        if age is not None and age > _YTDLP_MAX_AGE_DAYS:
+            print(f"tune: yt-dlp установлен {age} дн. назад — если YouTube/SoundCloud не играет,")
+            print("tune: выполните tune update (YouTube и Яндекс регулярно ломают API)")
     if not shutil.which("ffmpeg"):
         print("tune: ffmpeg не найден — HLS-треки SoundCloud (которые браузер не ест) не смогут")
         print("tune: докачиваться в кэш. Установите: Debian/Ubuntu: sudo apt install ffmpeg · "

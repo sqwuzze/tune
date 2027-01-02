@@ -41,6 +41,7 @@ usage() {
   tune restart    перезапустить
   tune status     запущен ли, по какому адресу
   tune fg         запуск в переднем плане (остановка — Ctrl+C)
+  tune update     обновить yt-dlp, пакеты и проект, перезапустить сервер
   tune help       эта справка
 
 Переменные окружения: TUNE_HOST, TUNE_PORT, TUNE_CONFIG, TUNE_MUSIC (см. README).
@@ -66,8 +67,13 @@ server_pid() {
   pid="$(head -n1 "$PIDFILE" 2>/dev/null)" || return 1
   case "$pid" in ''|*[!0-9]*) return 1 ;; esac
   kill -0 "$pid" 2>/dev/null || return 1
-  if [ -r "/proc/$pid/cmdline" ] && ! tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q 'tune\.py'; then
-    return 1                                  # pid уже занят другим процессом
+  if [ -r "/proc/$pid/cmdline" ]; then
+    local cmdline
+    cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline")"
+    case "$cmdline" in
+      *tune.py*) ;;
+      *) return 1 ;;                          # pid уже занят другим процессом
+    esac
   fi
   printf '%s\n' "$pid"
 }
@@ -218,6 +224,43 @@ cmd_fg() {
   exec "$VPY" -u "$HERE/tune.py"
 }
 
+cmd_update() {
+  # 1) сам проект: если это git-клон — подтянуть (то же, что делает повторный install.sh)
+  if [ -d "$HERE/.git" ]; then
+    if command -v git >/dev/null 2>&1; then
+      echo "tune: обновляю проект (git pull --ff-only) ..."
+      git -C "$HERE" pull --ff-only \
+        || echo "tune: предупреждение — git pull не удался (локальные изменения?); продолжаю с зависимостями." >&2
+    else
+      echo "tune: предупреждение — git не найден, проект не обновляю." >&2
+    fi
+  fi
+  # 2) зависимости в .venv: yt-dlp обязателен, опциональные — по желанию
+  [ -x "$VPY" ] || die "нет окружения $HERE/.venv — сначала запустите tune или ./install.sh"
+  local ytdlp="$HERE/.venv/bin/yt-dlp" before after
+  before="$("$ytdlp" --version 2>/dev/null || echo '?')"
+  echo "tune: обновляю yt-dlp (сейчас: $before) ..."
+  "$VPY" -m pip install --disable-pip-version-check -q -U yt-dlp \
+    || die "не удалось обновить yt-dlp (проверьте интернет-соединение)."
+  echo "tune: обновляю опциональные пакеты (yandex-music, mutagen) ..."
+  "$VPY" -m pip install --disable-pip-version-check -q -U -r "$HERE/requirements.txt" \
+    || echo "tune: предупреждение — опциональные пакеты не обновились. Плеер работает и без них." >&2
+  after="$("$ytdlp" --version 2>/dev/null || echo '?')"
+  if [ "$before" = "$after" ]; then
+    echo "tune: yt-dlp уже свежий: $after"
+  else
+    echo "tune: yt-dlp $before → $after"
+  fi
+  # 3) сервер перезапускаем: mutagen/yandex-music импортированы в его процесс
+  if server_up; then
+    echo "tune: перезапускаю сервер ..."
+    cmd_stop
+    cmd_start
+  else
+    echo "tune: готово (сервер не был запущен)"
+  fi
+}
+
 cmd="${1:-start}"
 
 # режим «только подготовить окружение» — так делает install.sh
@@ -231,6 +274,7 @@ case "$cmd" in
   start)              cmd_start ;;
   stop)               cmd_stop ;;
   restart)            cmd_stop; cmd_start ;;
+  update)             cmd_update ;;
   status)             cmd_status ;;
   fg|--fg|-f)         cmd_fg ;;
   help|--help|-h)     usage ;;

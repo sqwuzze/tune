@@ -6,6 +6,7 @@ set "VPY=.venv\Scripts\python.exe"
 set "VYTDLP=.venv\Scripts\yt-dlp.exe"
 
 if not exist "tune.py" goto no_repo
+if /i "%~1"=="update" goto update
 if exist "%VPY%" if exist "%VYTDLP%" goto run
 
 echo tune: first run - automatic install
@@ -100,6 +101,31 @@ start "tune-browser" /min cmd /c "timeout /t 2 /nobreak >nul & start http://127.
 echo tune: running on http://127.0.0.1:8787 - close this window to stop
 "%VPY%" tune.py
 
+pause
+exit /b 0
+
+:update
+rem --- update mode: yt-dlp + optional packages (+ project itself, if git clone) ---
+if not exist "%VPY%" (
+  echo tune: .venv not found - run start-tune.bat without arguments first.
+  goto end_err
+)
+if exist ".git\*" (
+  echo tune: updating project (git pull --ff-only) ...
+  git pull --ff-only
+  if errorlevel 1 echo tune: WARNING - git pull failed (local changes?). Continuing anyway.
+)
+echo tune: updating yt-dlp ...
+"%VPY%" -m pip install --disable-pip-version-check -q -U yt-dlp
+if errorlevel 1 (
+  echo tune: WARNING - yt-dlp failed to update. Check your internet connection.
+  goto end_err
+)
+"%VYTDLP%" --version
+echo tune: updating optional packages (yandex-music, mutagen) ...
+"%VPY%" -m pip install --disable-pip-version-check -q -U -r requirements.txt
+if errorlevel 1 echo tune: WARNING - optional packages failed to update. The player works without them.
+echo tune: done. If the player is running, close this window and run start-tune.bat again.
 pause
 exit /b 0
 

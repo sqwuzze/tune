@@ -907,3 +907,34 @@ def test_add_history_concurrent(tmp_path, monkeypatch):
     assert keys == {f"yt:{i}-{j}" for i in range(4) for j in range(10)}
     plays = tune.load_plays()
     assert len(plays) == 40 and all(p["n"] == 1 for p in plays.values())
+
+
+# ---------- yt-dlp: возраст установки (предупреждение «устарел» при старте) ----------
+
+def test_yt_dlp_age_days_fresh(tmp_path):
+    (tmp_path / "yt_dlp-2026.1.1.dist-info").mkdir()
+    assert tune.yt_dlp_age_days(tmp_path) == 0
+
+
+def test_yt_dlp_age_days_old(tmp_path):
+    d = tmp_path / "yt_dlp-2025.11.1.dist-info"
+    d.mkdir()
+    old = time.time() - 45 * 86400 - 10          # запас 10 секунд — ровно 45 дней
+    os.utime(d, (old, old))
+    assert tune.yt_dlp_age_days(tmp_path) == 45
+
+
+def test_yt_dlp_age_days_picks_newest(tmp_path):
+    """Из нескольких dist-info берётся самый свежий по mtime."""
+    old = tmp_path / "yt_dlp-2025.1.1.dist-info"
+    new = tmp_path / "yt_dlp-2026.1.1.dist-info"
+    old.mkdir()
+    new.mkdir()
+    t = time.time() - 60 * 86400 - 10
+    os.utime(old, (t, t))
+    assert tune.yt_dlp_age_days(tmp_path) == 0
+
+
+def test_yt_dlp_age_days_missing(tmp_path):
+    assert tune.yt_dlp_age_days(tmp_path) is None                 # каталог без dist-info
+    assert tune.yt_dlp_age_days(tmp_path / "nope") is None        # каталога нет вообще
