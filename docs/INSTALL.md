@@ -116,14 +116,14 @@ fish_add_path ~/.local/bin
 python3 -m venv .venv
 .venv/bin/pip install yt-dlp
 .venv/bin/pip install -r requirements.txt   # опционально: Яндекс Музыка, обложки
-./tune                                      # или .venv/bin/python tune.py
+./tune                                      # или .venv/bin/python -m tune
 ```
 
 ## Windows: установка
 
 1. Скачайте весь репозиторий: кнопка **Code → Download ZIP** на главной странице
    (или `git clone`) и распакуйте. Важно: `start-tune.bat` должен лежать рядом
-   с `tune.py` — одиночный bat без проекта работать не может.
+   с папкой `tune/` — одиночный bat без проекта работать не может.
 2. Двойной клик по `start-tune.bat`. При первом запуске он:
    - найдёт Python (если нет — поставит 3.12 через `winget`, иначе через
      установщик с python.org);
@@ -307,7 +307,7 @@ rm -rf .venv && ./install.sh
 ### Windows: окно bat закрывается сразу
 
 Запустите его из терминала (`cmd` в папке проекта), чтобы увидеть ошибку,
-и проверьте, что `start-tune.bat` лежит рядом с `tune.py`.
+и проверьте, что `start-tune.bat` лежит рядом с папкой `tune/`.
 
 ### Windows: «не найден Python» / заглушка Microsoft Store
 

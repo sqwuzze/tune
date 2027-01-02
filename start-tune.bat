@@ -79,7 +79,7 @@ if not exist "%VPY%" (
   goto end_err
 )
 
-rem --- 3) yt-dlp into venv (tune.py finds it via sys.prefix) ---
+rem --- 3) yt-dlp into venv (the tune package finds it via sys.prefix) ---
 if not exist "%VYTDLP%" (
   echo tune: installing yt-dlp ...
   "%VPY%" -m pip install --disable-pip-version-check -q yt-dlp

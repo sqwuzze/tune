@@ -1201,7 +1201,7 @@ async function renderSettings(){
       status("вышли из Яндекс Музыки");
       renderSettings();
     } else {
-      status("выйти не вышло: похоже, сервер запущен до обновления — перезапусти tune.py");
+      status("выйти не вышло: похоже, сервер запущен до обновления — перезапусти tune");
     }
   };
   const lfmKeyIn = $("#set-lfm-key"), lfmSecretIn = $("#set-lfm-secret"), lbTokenIn = $("#set-lb-token");
