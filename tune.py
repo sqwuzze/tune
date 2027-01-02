@@ -34,7 +34,7 @@ try:                       # опционально: метаданные и о�
 except ImportError:
     MutagenFile = None
 
-__version__ = "1.5.2"
+__version__ = "1.5.3"
 
 HOST = os.getenv("TUNE_HOST", "127.0.0.1")   # TUNE_HOST=0.0.0.0 — доступ из локальной сети
 try:
@@ -466,6 +466,7 @@ def top_plays(period="all", limit=10):
                          "artist": p.get("artist") or "", "type": p.get("type") or "",
                          "id": p.get("id") or "", "path": p.get("path") or "",
                          "url": p.get("url") or "", "thumb": p.get("thumb") or ""})
+    rows = filter_versions(rows)      # фильтр версий — те же правила, что у поиска
     rows.sort(key=lambda r: -r["n"])
     artists = {}
     for r in rows:
@@ -1460,6 +1461,7 @@ def new_releases(months=6, cap=20):
                 "cover": cover,
                 "type": "ym",
             })
+    out = filter_versions(out)       # фильтр версий — те же правила, что у поиска
     out.sort(key=lambda x: -x["ts"])
     return out[:cap]
 
@@ -1584,7 +1586,7 @@ def _ym_artist_extras(a):
             "track_count": getattr(x, "track_count", None),
             "cover": _try(lambda: x.get_cover_url("200x200")),
         })
-    prof["albums"] = sorted(albums, key=lambda x: -(x["year"] or 0))   # новые релизы сверху
+    prof["albums"] = filter_versions(sorted(albums, key=lambda x: -(x["year"] or 0)))   # новые релизы сверху
 
     sim = []
     for x in ((getattr(si, "similar_artists", None)) or [])[:10]:
@@ -1972,7 +1974,7 @@ def local_tracks():
                     "cover": meta.get("cover") or "",
                     "type": "local",
                 })
-    return out
+    return filter_versions(out)
 
 
 def safe_local_path(raw):

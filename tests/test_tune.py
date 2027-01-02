@@ -198,6 +198,38 @@ def test_plays_stats():
     assert any(r["key"] == "yt:stats1" for r in week["tracks"])
 
 
+def test_version_filter_modes():
+    tracks = [{"title": "Plain"}, {"title": "Song (Slowed +)"}]
+    assert tune.filter_versions(tracks) == tracks          # режим all — без фильтра
+    orig = tune.load_settings()
+    try:
+        tune.save_settings({**orig, "versions": "no_mods"})
+        out = tune.filter_versions(tracks)
+        assert [t["title"] for t in out] == ["Plain"]
+        tune.save_settings({**orig, "versions": "only_mods"})
+        out = tune.filter_versions(tracks)
+        assert [t["title"] for t in out] == ["Song (Slowed +)"]
+    finally:
+        tune.save_settings(orig)
+
+
+def test_top_plays_applies_version_filter():
+    tune.bump_plays([{"id": "vmod", "type": "yt", "title": "Song (Slowed +)", "artist": "A", "url": "u"}])
+    tune.bump_plays([{"id": "vplain", "type": "yt", "title": "Plain", "artist": "A", "url": "u"}])
+    orig = tune.load_settings()
+    try:
+        tune.save_settings({**orig, "versions": "no_mods"})
+        top = tune.top_plays("all")
+        keys = {r["key"] for r in top["tracks"]}
+        assert "yt:vmod" not in keys and "yt:vplain" in keys
+        tune.save_settings({**orig, "versions": "only_mods"})
+        top = tune.top_plays("all")
+        keys = {r["key"] for r in top["tracks"]}
+        assert "yt:vmod" in keys and "yt:vplain" not in keys
+    finally:
+        tune.save_settings(orig)
+
+
 def test_lyrics_cache_no_network(monkeypatch):
     calls = []
     monkeypatch.setattr(tune, "_lrclib", lambda title, artist, dur: calls.append(title))

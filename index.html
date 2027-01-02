@@ -565,7 +565,7 @@ async function toggleLike(t){
   await api("/api/likes/save", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(liked)});
   document.querySelectorAll(".tr").forEach(el => { const h = el.querySelector(".heart"); if(h) h.classList.toggle("on", likedIds.has(el.dataset.like)); });
   updateLikeBtn();
-  if(waveMode) setWaveInfo(queue[qi]);       // экран волны: состояние лайка текущего трека
+  if(waveMode && t) setWaveInfo(t);       // экран волны: состояние лайка этого трека
 }
 function updateLikeBtn(){                    // сердечко в плеере = лайк текущего трека
   const t = queue[qi], b = $("#t-like");
@@ -955,6 +955,7 @@ function bindPlayer(el){
       }
     }
     maybeStartXfade();                       // не пора ли подмешивать следующий трек?
+    savePlayer();                           // позиция трека сохраняется и во время воспроизведения
   };
 }
 bindPlayer(audio); bindPlayer(other);
