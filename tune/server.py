@@ -66,6 +66,10 @@ class Handler(BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(u.query)
         if u.path in ("/", "/index.html"):
             self._send(200, INDEX_HTML.read_bytes(), "text/html; charset=utf-8")
+        elif u.path == "/app.js":
+            self._send(200, APP_JS.read_bytes(), "text/javascript; charset=utf-8")
+        elif u.path == "/style.css":
+            self._send(200, STYLE_CSS.read_bytes(), "text/css; charset=utf-8")
         elif u.path == "/api/search":
             query = (q.get("q") or [""])[0].strip()
             src = (q.get("src") or ["yt"])[0]
