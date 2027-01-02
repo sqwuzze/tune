@@ -232,7 +232,7 @@ def test_top_plays_applies_version_filter():
 
 def test_lyrics_cache_no_network(monkeypatch):
     calls = []
-    monkeypatch.setattr(tune, "_lrclib", lambda title, artist, dur: calls.append(title))
+    monkeypatch.setattr(tune.lyrics, "_lrclib", lambda title, artist, dur: calls.append(title))
     r1 = tune.get_lyrics({"id": "cache1", "type": "yt", "title": "T", "artist": "A"})
     r2 = tune.get_lyrics({"id": "cache1", "type": "yt", "title": "T", "artist": "A"})
     assert r1 is None and r2 is None
@@ -492,7 +492,7 @@ def test_stream_range_passthrough(server, monkeypatch):
     """/api/stream: Range пробрасывается на апстрим, 206 и Content-Range ретранслируются."""
     up = _start_http(_BytesHandler)
     _BytesHandler.seen_ranges = []
-    monkeypatch.setattr(tune, "resolve_audio",
+    monkeypatch.setattr(tune.server, "resolve_audio",
                         lambda *a, **k: f"http://127.0.0.1:{up.server_address[1]}/s.mp4")
     monkeypatch.setattr(tune.Handler, "_STREAM_HOSTS", (*tune.Handler._STREAM_HOSTS, "127.0.0.1"))
     try:
@@ -512,7 +512,7 @@ def test_stream_full_and_guards(server, monkeypatch):
     """/api/stream: без ссылки — 400; без Range — полный 200; чужой хост — 403 (защита от SSRF)."""
     up = _start_http(_BytesHandler)
     _BytesHandler.seen_ranges = []
-    monkeypatch.setattr(tune, "resolve_audio",
+    monkeypatch.setattr(tune.server, "resolve_audio",
                         lambda *a, **k: f"http://127.0.0.1:{up.server_address[1]}/s.mp4")
     monkeypatch.setattr(tune.Handler, "_STREAM_HOSTS", (*tune.Handler._STREAM_HOSTS, "127.0.0.1"))
     try:
@@ -525,7 +525,7 @@ def test_stream_full_and_guards(server, monkeypatch):
         with urllib.request.urlopen(req, timeout=10) as r:
             assert r.status == 200
             assert r.read() == _BytesHandler.payload
-        monkeypatch.setattr(tune, "resolve_audio", lambda *a, **k: "http://evil.example.com/x.mp4")
+        monkeypatch.setattr(tune.server, "resolve_audio", lambda *a, **k: "http://evil.example.com/x.mp4")
         try:
             urllib.request.urlopen(req, timeout=5)
             assert False, "стримнул с неизвестного хоста"
@@ -540,7 +540,7 @@ def test_stream_cachefile(server, monkeypatch):
     tune.SC_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     f = tune.SC_CACHE_DIR / "test-stream.m4a"
     f.write_bytes(b"abcde")
-    monkeypatch.setattr(tune, "resolve_audio", lambda *a, **k: "/api/cachefile?f=test-stream.m4a")
+    monkeypatch.setattr(tune.server, "resolve_audio", lambda *a, **k: "/api/cachefile?f=test-stream.m4a")
     try:
         req = urllib.request.Request(server + "/api/stream?v=" + urllib.parse.quote("https://soundcloud.com/a/b"))
         with urllib.request.urlopen(req, timeout=10) as r:
@@ -598,7 +598,7 @@ def test_lfm_request_signed_post(monkeypatch):
         seen["data"] = req.data
         return _FakeResp({"lfm": {"status": "ok"}})
 
-    monkeypatch.setattr(tune, "_open_url", fake_open)
+    monkeypatch.setattr(tune.scrobble, "_open_url", fake_open)
     orig = tune.load_settings()
     try:
         tune.save_settings({**orig, "lfm_key": "KEY1", "lfm_secret": "SEC"})
@@ -626,7 +626,7 @@ def test_lb_submit_body(monkeypatch):
         seen["body"] = json.loads(req.data.decode())
         return _FakeResp({"status": "ok"})
 
-    monkeypatch.setattr(tune, "_open_url", fake_open)
+    monkeypatch.setattr(tune.scrobble, "_open_url", fake_open)
     tune._lb_submit("tok1", {"title": "Song", "artist": "Band", "duration": 200, "timestamp": 1234}, False)
     assert seen["url"] == tune.LB_API + "/1/submit-listeners"
     assert seen["auth"] == "Token tok1"
@@ -642,6 +642,7 @@ def test_lb_submit_body(monkeypatch):
 def test_scrobble_send_disabled_and_skip(tmp_path, monkeypatch):
     """Ничего не настроено — enabled: false без сети; без артиста — пропуск."""
     monkeypatch.setattr(tune, "SCROBBLE_FILE", tmp_path / "scrobble.json")
+    monkeypatch.setattr(tune.scrobble, "SCROBBLE_FILE", tmp_path / "scrobble.json")
     orig = tune.load_settings()
     try:
         tune.save_settings({**orig, "lb_token": ""})
@@ -656,11 +657,12 @@ def test_scrobble_send_disabled_and_skip(tmp_path, monkeypatch):
 def test_scrobble_send_to_both_services(tmp_path, monkeypatch):
     """Настроены оба сервиса: scrobble шлётся в каждый, now_playing доходит как now_playing."""
     monkeypatch.setattr(tune, "SCROBBLE_FILE", tmp_path / "scrobble.json")
+    monkeypatch.setattr(tune.scrobble, "SCROBBLE_FILE", tmp_path / "scrobble.json")
     tune.SCROBBLE_FILE.write_text(json.dumps({"lfm": {"key": "sess", "name": "user"}}))
     sent = []
-    monkeypatch.setattr(tune, "_lfm_send",
+    monkeypatch.setattr(tune.scrobble, "_lfm_send",
                         lambda sess, track, np: sent.append(("lfm", sess["key"], track["title"], np)))
-    monkeypatch.setattr(tune, "_lb_submit",
+    monkeypatch.setattr(tune.scrobble, "_lb_submit",
                         lambda tok, track, np: sent.append(("lb", tok, track["title"], np)))
     orig = tune.load_settings()
     try:
@@ -680,6 +682,7 @@ def test_lb_check_without_token():
 
 def test_scrobble_status_and_logout(server, tmp_path, monkeypatch):
     monkeypatch.setattr(tune, "SCROBBLE_FILE", tmp_path / "scrobble.json")
+    monkeypatch.setattr(tune.scrobble, "SCROBBLE_FILE", tmp_path / "scrobble.json")
     orig = tune.load_settings()
     try:
         tune.save_settings({**orig, "lb_token": ""})
@@ -698,6 +701,7 @@ def test_scrobble_status_and_logout(server, tmp_path, monkeypatch):
 
 def test_scrobble_endpoint_disabled(server, tmp_path, monkeypatch):
     monkeypatch.setattr(tune, "SCROBBLE_FILE", tmp_path / "scrobble.json")
+    monkeypatch.setattr(tune.scrobble, "SCROBBLE_FILE", tmp_path / "scrobble.json")
     orig = tune.load_settings()
     try:
         tune.save_settings({**orig, "lb_token": ""})
@@ -736,14 +740,18 @@ def test_settings_lfm_lb_roundtrip_and_lb_name_reset(server):
 
 @pytest.fixture
 def dl_env(tmp_path, monkeypatch):
-    """Изолированные DL_DIR/DL_FILE и чистое состояние загрузок; поток-скачиватель не стартует."""
-    monkeypatch.setattr(tune, "DL_DIR", tmp_path / "downloads")
-    monkeypatch.setattr(tune, "DL_FILE", tmp_path / "downloads.json")
-    monkeypatch.setattr(tune, "_DL", {})
-    monkeypatch.setattr(tune, "_DL_QUEUE", [])
-    monkeypatch.setattr(tune, "_DL_ACTIVE", {})
-    monkeypatch.setattr(tune, "_DL_ERRORS", {})
-    monkeypatch.setattr(tune, "_dl_thread_start", lambda: None)
+    """Изолированные DL_DIR/DL_FILE и чистое состояние загрузок; поток-скачиватель не стартует.
+
+    Патчим и пакет, и модуль downloads: реализация читает глобалы своего модуля,
+    а тела тестов обращаются к tune._DL и т.п. — обе стороны должны видеть один
+    объект. Сервер читает DL_DIR из своего модуля (ветка /api/downloads/file)."""
+    fresh = {"DL_DIR": tmp_path / "downloads", "DL_FILE": tmp_path / "downloads.json",
+             "_DL": {}, "_DL_QUEUE": [], "_DL_ACTIVE": {}, "_DL_ERRORS": {},
+             "_dl_thread_start": lambda: None}
+    for mod in (tune, tune.downloads):
+        for name, val in fresh.items():
+            monkeypatch.setattr(mod, name, val)
+    monkeypatch.setattr(tune.server, "DL_DIR", fresh["DL_DIR"])
     return tmp_path
 
 
@@ -781,7 +789,7 @@ def test_dl_download_success_and_manifest_roundtrip(dl_env, monkeypatch):
     d.mkdir()
     f = d / "vid123.m4a"
     f.write_bytes(b"0123456789")
-    monkeypatch.setattr(tune, "ytdlp", lambda args, timeout=90:
+    monkeypatch.setattr(tune.downloads, "ytdlp", lambda args, timeout=90:
                         subprocess.CompletedProcess(args, 0, stdout=str(f) + "\n", stderr=""))
     tune._dl_download({"key": "vid123", "url": "https://youtu.be/vid123",
                        "title": "Song", "artist": "Band", "duration": 200})
@@ -796,7 +804,7 @@ def test_dl_download_success_and_manifest_roundtrip(dl_env, monkeypatch):
 
 
 def test_dl_download_failure_records_error(dl_env, monkeypatch):
-    monkeypatch.setattr(tune, "ytdlp", lambda args, timeout=90:
+    monkeypatch.setattr(tune.downloads, "ytdlp", lambda args, timeout=90:
                         subprocess.CompletedProcess(args, 1, stdout="", stderr="ERROR: no such video"))
     tune._dl_download({"key": "bad", "url": "https://youtu.be/bad"})
     assert "no such video" in tune._DL_ERRORS["bad"]
@@ -808,7 +816,7 @@ def test_resolve_audio_prefers_download(dl_env, monkeypatch):
     tune._DL["aaaaaaaaaaa"] = {"key": "aaaaaaaaaaa", "file": "aaaaaaaaaaa.m4a"}
     url = tune.resolve_audio("https://www.youtube.com/watch?v=aaaaaaaaaaa")
     assert url == "/api/downloads/file?f=aaaaaaaaaaa.m4a"
-    monkeypatch.setattr(tune, "_yt_stream", lambda u: None)   # заглушка вместо сети
+    monkeypatch.setattr(tune.stream, "_yt_stream", lambda u: None)   # заглушка вместо сети
     assert tune.resolve_audio("https://www.youtube.com/watch?v=aaaaaaaaaaa", refresh=True) is None
 
 
@@ -855,7 +863,7 @@ def test_stream_serves_downloaded_file(server, dl_env, monkeypatch):
     """/api/stream: резолв вернул локальный скачанный файл — отдаётся с диска (ветка кэша)."""
     (dl_env / "downloads").mkdir(parents=True, exist_ok=True)
     (dl_env / "downloads" / "t.m4a").write_bytes(b"hello")
-    monkeypatch.setattr(tune, "resolve_audio", lambda *a, **k: "/api/downloads/file?f=t.m4a")
+    monkeypatch.setattr(tune.server, "resolve_audio", lambda *a, **k: "/api/downloads/file?f=t.m4a")
     req = urllib.request.Request(server + "/api/stream?v=" + urllib.parse.quote("https://youtu.be/ccccccccccc"))
     with urllib.request.urlopen(req, timeout=10) as r:
         assert r.read() == b"hello"
@@ -884,8 +892,8 @@ def test_prune_cache_drops_expired():
 def test_url_cache_pruned_on_save(tmp_path, monkeypatch):
     """_save_url_cache пишет в файл только свежие записи: просрочка не копится в url_cache.json."""
     now = time.time()
-    monkeypatch.setattr(tune, "URL_CACHE_FILE", tmp_path / "url_cache.json")
-    monkeypatch.setattr(tune, "URL_CACHE", {"fresh": [now, "u1"], "old": [now - 99999, "u2"]})
+    monkeypatch.setattr(tune.storage, "URL_CACHE_FILE", tmp_path / "url_cache.json")
+    monkeypatch.setattr(tune.storage, "URL_CACHE", {"fresh": [now, "u1"], "old": [now - 99999, "u2"]})
     tune._save_url_cache()
     data = json.loads((tmp_path / "url_cache.json").read_text(encoding="utf-8"))
     assert list(data) == ["fresh"]
@@ -894,8 +902,8 @@ def test_url_cache_pruned_on_save(tmp_path, monkeypatch):
 def test_add_history_concurrent(tmp_path, monkeypatch):
     """Конкурентные add_history из потоков: без дедлока и без потерянных обновлений —
     лок сериализует read-modify-write (history.json и plays.json — во временном каталоге)."""
-    monkeypatch.setattr(tune, "HISTORY_FILE", tmp_path / "history.json")
-    monkeypatch.setattr(tune, "PLAYS_FILE", tmp_path / "plays.json")
+    monkeypatch.setattr(tune.stats, "HISTORY_FILE", tmp_path / "history.json")
+    monkeypatch.setattr(tune.stats, "PLAYS_FILE", tmp_path / "plays.json")
     errors = []
 
     def worker(i):

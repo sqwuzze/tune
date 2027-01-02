@@ -5,7 +5,7 @@ cd /d "%~dp0"
 set "VPY=.venv\Scripts\python.exe"
 set "VYTDLP=.venv\Scripts\yt-dlp.exe"
 
-if not exist "tune.py" goto no_repo
+if not exist "tune\__init__.py" goto no_repo
 if /i "%~1"=="update" goto update
 if exist "%VPY%" if exist "%VYTDLP%" goto run
 
@@ -99,7 +99,7 @@ rem --- open browser in a couple of seconds (server needs time to start) ---
 start "tune-browser" /min cmd /c "timeout /t 2 /nobreak >nul & start http://127.0.0.1:8787"
 
 echo tune: running on http://127.0.0.1:8787 - close this window to stop
-"%VPY%" tune.py
+"%VPY%" -m tune
 
 pause
 exit /b 0
@@ -132,7 +132,7 @@ exit /b 0
 :no_repo
 echo.
 echo tune: start-tune.bat must be inside the repository folder,
-echo next to tune.py and requirements.txt.
+echo next to the tune folder and requirements.txt.
 echo On the repository page press the green Code button and
 echo "Download ZIP", unzip it, then run start-tune.bat from there.
 goto end_err

@@ -18,7 +18,7 @@ Description=tune — локальный музыкальный плеер
 [Service]
 Type=simple
 WorkingDirectory=%h/.local/share/tune
-ExecStart=%h/.local/share/tune/.venv/bin/python -u %h/.local/share/tune/tune.py
+ExecStart=%h/.local/share/tune/.venv/bin/python -u -m tune
 Environment=TUNE_PORT=8787
 Restart=on-failure
 RestartSec=2

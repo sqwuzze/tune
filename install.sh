@@ -23,9 +23,9 @@ case "$0" in
   *install.sh) SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)" || SCRIPT_DIR="" ;;
 esac
 
-if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/tune.py" ]; then
+if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/tune/__init__.py" ]; then
   HERE="$SCRIPT_DIR"
-elif [ -f "./tune.py" ]; then
+elif [ -f "./tune/__init__.py" ]; then
   HERE="$(pwd)"
 else
   command -v git >/dev/null 2>&1 || {
@@ -45,13 +45,13 @@ else
   HERE="$INSTALL_DIR"
 fi
 
-[ -f "$HERE/tune.py" ] || {
-  echo "tune: tune.py не найден рядом с установщиком ($HERE)." >&2
+[ -f "$HERE/tune/__init__.py" ] || {
+  echo "tune: пакет tune/ не найден рядом с установщиком ($HERE)." >&2
   exit 1
 }
 
 # на случай архива без бит выполнения
-chmod +x "$HERE/tune" "$HERE/install.sh" 2>/dev/null || true
+chmod +x "$HERE/tune.sh" "$HERE/install.sh" 2>/dev/null || true
 
 echo "tune: устанавливаюсь (первый запуск может занять минуту) ..."
 TUNE_SETUP_ONLY=1 bash "$HERE/tune"
@@ -62,7 +62,7 @@ if [ -e "$BIN/tune" ] && [ ! -L "$BIN/tune" ]; then
   mv "$BIN/tune" "$BIN/tune.bak"
   echo "tune: существующий $BIN/tune (не симлинк) перенесён в $BIN/tune.bak"
 fi
-ln -sfn "$HERE/tune" "$BIN/tune"
+ln -sfn "$HERE/tune.sh" "$BIN/tune"
 
 echo "tune: команда установлена: $BIN/tune -> $HERE/tune"
 case ":$PATH:" in

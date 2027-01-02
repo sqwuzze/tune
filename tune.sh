@@ -20,7 +20,7 @@ HERE="$(cd "$(dirname "$REAL")" && pwd)"
 
 die() { echo "tune: $*" >&2; exit 1; }
 
-[ -f "$HERE/tune.py" ] || die "tune.py не найден рядом с лаунчером ($HERE). Запустите ./install.sh из папки проекта."
+[ -f "$HERE/tune/__init__.py" ] || die "пакет tune/ не найден рядом с лаунчером ($HERE). Запустите ./install.sh из папки проекта."
 
 HOST="${TUNE_HOST:-127.0.0.1}"
 PORT="${TUNE_PORT:-8787}"
@@ -71,7 +71,7 @@ server_pid() {
     local cmdline
     cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline")"
     case "$cmdline" in
-      *tune.py*) ;;
+      *-m\ tune*) ;;
       *) return 1 ;;                          # pid уже занят другим процессом
     esac
   fi
@@ -150,7 +150,7 @@ cmd_start() {
     open_browser
     return
   fi
-  nohup "$VPY" -u "$HERE/tune.py" >>"$LOGFILE" 2>&1 </dev/null &
+  PYTHONPATH="$HERE" nohup "$VPY" -u -m tune >>"$LOGFILE" 2>&1 </dev/null &
   local pid=$! ok=0
   echo "$pid" > "$PIDFILE"
   echo "tune: поднимаю сервер (лог: $LOGFILE) ..."
@@ -192,7 +192,7 @@ cmd_stop() {
   fi
   if server_up; then
     echo "tune: на порту $PORT кто-то есть, но pid-файл потерян ($CONF)." >&2
-    if command -v pkill >/dev/null 2>&1 && pkill -f "$HERE/tune.py" 2>/dev/null; then
+    if command -v pkill >/dev/null 2>&1 && pkill -f -- "$VPY -u -m tune" 2>/dev/null; then
       echo "tune: остановлен через pkill"
     else
       echo "tune: скорее всего порт занят другой программой (проверьте: tune status)." >&2
@@ -221,7 +221,7 @@ cmd_fg() {
     exit 1
   fi
   cd "$HERE"
-  exec "$VPY" -u "$HERE/tune.py"
+  exec "$VPY" -u -m tune
 }
 
 cmd_update() {
