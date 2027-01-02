@@ -591,6 +591,23 @@ YM_TOKEN_FILE = CONFIG_DIR / "ym_token.json"
 _ym = {"client": None, "login": None}
 
 
+def _ym_token_data():
+    """ym_token.json как dict или None. Заодно поджимаем права: старые версии
+    писали токен через write_text (644 — читался любым юзером машины), а все
+    прочие файлы данных идут через _save_atomic (mkstemp → 600)."""
+    if not YM_TOKEN_FILE.exists():
+        return None
+    try:
+        if YM_TOKEN_FILE.stat().st_mode & 0o077:   # не только владельцу — tighten
+            os.chmod(YM_TOKEN_FILE, 0o600)
+    except OSError:
+        pass
+    try:
+        return json.loads(YM_TOKEN_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
 def ym_client():
     """Клиент Яндекс Музыки или None, если пакет yandex-music не установлен —
     все вызывающие обязаны проверять None (пакет опциональный)."""
@@ -599,9 +616,8 @@ def ym_client():
             from yandex_music import Client
         except ImportError:
             return None
-        token = None
-        if YM_TOKEN_FILE.exists():
-            token = json.loads(YM_TOKEN_FILE.read_text(encoding="utf-8")).get("token")
+        d = _ym_token_data()
+        token = d.get("token") if isinstance(d, dict) else None
         c = Client(token=token)
         if hasattr(c, "init"):
             c = c.init()
@@ -611,13 +627,9 @@ def ym_client():
 
 def ym_account():
     """Кто вошёл: данные аккаунта из ym_token.json (могли подтянуться при входе)."""
-    try:
-        if YM_TOKEN_FILE.exists():
-            d = json.loads(YM_TOKEN_FILE.read_text(encoding="utf-8"))
-            if isinstance(d.get("account"), dict):
-                return d["account"] or None
-    except Exception:
-        pass
+    d = _ym_token_data()
+    if isinstance(d, dict) and isinstance(d.get("account"), dict):
+        return d["account"] or None
     return None
 
 
@@ -654,8 +666,7 @@ def ym_login_start():
             tok = c.device_auth(on_code, timeout=300)
             token = c.token or getattr(tok, "access_token", None)
             account = _ym_fetch_account(token)
-            YM_TOKEN_FILE.write_text(
-                json.dumps({"token": token, "account": account}), encoding="utf-8")
+            _save_atomic(YM_TOKEN_FILE, {"token": token, "account": account})   # 600, не write_text
             _ym["client"] = c
             _ym["login"] = {"state": "ok"}
         except Exception as e:  # noqa: BLE001

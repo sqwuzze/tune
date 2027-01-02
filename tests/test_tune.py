@@ -261,6 +261,17 @@ def test_ym_account_from_token_file():
     tune.YM_TOKEN_FILE.unlink()
 
 
+def test_ym_token_file_private():
+    # токен не должен быть читаем посторонними: старые версии писали write_text (644)
+    tune.YM_TOKEN_FILE.write_text(json.dumps({"token": "t"}))
+    os.chmod(tune.YM_TOKEN_FILE, 0o644)
+    assert tune._ym_token_data() is not None                    # чтение работает…
+    assert tune.YM_TOKEN_FILE.stat().st_mode & 0o077 == 0       # …и права поджаты до 600
+    tune._save_atomic(tune.YM_TOKEN_FILE, {"token": "t2"})      # путь записи при входе
+    assert tune.YM_TOKEN_FILE.stat().st_mode & 0o777 == 0o600
+    tune.YM_TOKEN_FILE.unlink()
+
+
 # ---------- валидация запросов ----------
 
 def test_resolve_rejects_non_http_urls(server):
